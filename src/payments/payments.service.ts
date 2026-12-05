@@ -1,17 +1,25 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
-import { PlanType, Transaction, TransactionStatus } from "@prisma/client";
+import {
+  PlanCategory,
+  PlanType,
+  Role,
+  Transaction,
+  TransactionStatus,
+} from "@prisma/client";
 import { DatabaseService } from "src/database/database.service";
 import { PLAN_CONFIGS, PlanConfig } from "./constants/plans.constant";
 import { AdminInvalidatePurchaseDto } from "./dto/admin-invalidate-purchase.dto";
 import { AdminValidatePurchaseDto } from "./dto/admin-validate-purchase.dto";
 import { InitiatePaymentDto } from "./dto/initiate-payment.dto";
+import { UpdatePaymentPlanDto } from "./dto/update-payment-plan.dto";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const SSLCommerzPayment = require("sslcommerz-lts");
@@ -28,14 +36,89 @@ export class PaymentsService {
     const storePassword = process.env.SSLCOMMERZ_STORE_PASSWORD || "qwerty";
     this.isLive = process.env.SSLCOMMERZ_IS_LIVE === "true";
 
-    this.sslcommerz = new SSLCommerzPayment(this.storeId, storePassword, this.isLive);
+    this.sslcommerz = new SSLCommerzPayment(
+      this.storeId,
+      storePassword,
+      this.isLive,
+    );
     this.logger.log(
       `SSL Commerz initialized in ${this.isLive ? "LIVE" : "SANDBOX"} mode with Store ID: ${this.storeId}`,
     );
   }
 
-  getAvailablePlans(): PlanConfig[] {
-    return Object.values(PLAN_CONFIGS);
+  async getAvailablePlans(category?: PlanCategory) {
+    const where: any = { isActive: true };
+    if (category) {
+      where.category = category;
+    }
+
+    const plans = await this.databaseService.paymentPlan.findMany({
+      where,
+      orderBy: [{ category: "asc" }, { price: "asc" }],
+    });
+
+    if (plans.length === 0 && !category) {
+      await this.seedDefaultPlans();
+      return this.databaseService.paymentPlan.findMany({
+        where: { isActive: true },
+        orderBy: [{ category: "asc" }, { price: "asc" }],
+      });
+    }
+
+    return plans;
+  }
+
+  async getPlanByType(planType: PlanType) {
+    let plan = await this.databaseService.paymentPlan.findUnique({
+      where: { planType },
+    });
+
+    if (!plan) {
+      const count = await this.databaseService.paymentPlan.count();
+      if (count === 0) {
+        await this.seedDefaultPlans();
+        plan = await this.databaseService.paymentPlan.findUnique({
+          where: { planType },
+        });
+      }
+    }
+
+    if (!plan) {
+      throw new NotFoundException(`Plan '${planType}' not found`);
+    }
+
+    return plan;
+  }
+
+  private async seedDefaultPlans() {
+    try {
+      for (const plan of Object.values(PLAN_CONFIGS)) {
+        await this.databaseService.paymentPlan.upsert({
+          where: { planType: plan.planType },
+          update: {
+            category: plan.category,
+            title: plan.title,
+            description: plan.description,
+            price: plan.price,
+            currency: plan.currency,
+            features: plan.features,
+            isActive: true,
+          },
+          create: {
+            planType: plan.planType,
+            category: plan.category,
+            title: plan.title,
+            description: plan.description,
+            price: plan.price,
+            currency: plan.currency,
+            features: plan.features,
+            isActive: true,
+          },
+        });
+      }
+    } catch (error) {
+      this.logger.warn(`Could not auto-seed payment plans: ${error.message}`);
+    }
   }
 
   async initiatePayment(userId: string, dto: InitiatePaymentDto) {
@@ -48,18 +131,22 @@ export class PaymentsService {
       throw new NotFoundException("User not found");
     }
 
-    const planConfig = PLAN_CONFIGS[dto.planType];
-    if (!planConfig) {
-      throw new BadRequestException("Invalid plan selected");
+    let plan = await this.databaseService.paymentPlan.findUnique({
+      where: { planType: dto.planType },
+    });
+
+    if (!plan) {
+      const count = await this.databaseService.paymentPlan.count();
+      if (count === 0) {
+        await this.seedDefaultPlans();
+        plan = await this.databaseService.paymentPlan.findUnique({
+          where: { planType: dto.planType },
+        });
+      }
     }
 
-    const hasFullAccess = user.purchases.some(
-      (p) => p.planType === PlanType.FULL_ACCESS_BUNDLE,
-    );
-    if (hasFullAccess) {
-      throw new BadRequestException(
-        "You already have the Full Access Bundle which includes all features.",
-      );
+    if (!plan || !plan.isActive) {
+      throw new BadRequestException("Invalid or inactive plan selected");
     }
 
     const alreadyPurchased = user.purchases.some(
@@ -67,7 +154,35 @@ export class PaymentsService {
     );
     if (alreadyPurchased) {
       throw new BadRequestException(
-        `You have already purchased the ${planConfig.title}.`,
+        `You have already purchased the ${plan.title}.`,
+      );
+    }
+
+    const hasExistingCoverage =
+      (dto.planType === PlanType.N5 &&
+        user.purchases.some(
+          (p) =>
+            p.planType === PlanType.N5_N4_BUNDLE ||
+            p.planType === PlanType.N5_RAPID_FIRE_BUNDLE,
+        )) ||
+      (dto.planType === PlanType.N4 &&
+        user.purchases.some(
+          (p) =>
+            p.planType === PlanType.N5_N4_BUNDLE ||
+            p.planType === PlanType.N4_RAPID_FIRE_BUNDLE,
+        )) ||
+      (dto.planType === PlanType.RAPID_FIRE_N5 &&
+        user.purchases.some(
+          (p) => p.planType === PlanType.N5_RAPID_FIRE_BUNDLE,
+        )) ||
+      (dto.planType === PlanType.RAPID_FIRE_N4 &&
+        user.purchases.some(
+          (p) => p.planType === PlanType.N4_RAPID_FIRE_BUNDLE,
+        ));
+
+    if (hasExistingCoverage) {
+      throw new BadRequestException(
+        "You already have access to this content through an existing bundle.",
       );
     }
 
@@ -78,8 +193,8 @@ export class PaymentsService {
       data: {
         userId,
         tranId,
-        amount: planConfig.price,
-        currency: planConfig.currency,
+        amount: plan.price,
+        currency: plan.currency,
         planToBuy: dto.planType,
         status: TransactionStatus.PENDING,
       },
@@ -88,15 +203,15 @@ export class PaymentsService {
     const backendUrl = process.env.BACKEND_URL || "http://localhost:3000";
 
     const paymentData = {
-      total_amount: planConfig.price,
-      currency: planConfig.currency,
+      total_amount: Number(plan.price),
+      currency: plan.currency,
       tran_id: tranId,
       success_url: `${backendUrl}/api/payments/success`,
       fail_url: `${backendUrl}/api/payments/fail`,
       cancel_url: `${backendUrl}/api/payments/cancel`,
       ipn_url: `${backendUrl}/api/payments/ipn`,
       shipping_method: "NO",
-      product_name: planConfig.title,
+      product_name: plan.title,
       product_category: "Education",
       product_profile: "non-physical-goods",
       cus_name:
@@ -117,7 +232,7 @@ export class PaymentsService {
         return {
           gatewayUrl: response.GatewayPageURL,
           tranId,
-          plan: planConfig,
+          plan,
         };
       }
 
@@ -180,7 +295,11 @@ export class PaymentsService {
         );
         await this.databaseService.transaction.updateMany({
           where: { tranId, status: TransactionStatus.PENDING },
-          data: { status: TransactionStatus.FAILED, valId },
+          data: {
+            status: TransactionStatus.FAILED,
+            valId,
+            gatewayPayload: validationResponse,
+          },
         });
         return false;
       }
@@ -192,7 +311,11 @@ export class PaymentsService {
         );
         await this.databaseService.transaction.updateMany({
           where: { tranId, status: TransactionStatus.PENDING },
-          data: { status: TransactionStatus.FAILED, valId },
+          data: {
+            status: TransactionStatus.FAILED,
+            valId,
+            gatewayPayload: validationResponse,
+          },
         });
         return false;
       }
@@ -207,7 +330,11 @@ export class PaymentsService {
         );
         await this.databaseService.transaction.updateMany({
           where: { tranId, status: TransactionStatus.PENDING },
-          data: { status: TransactionStatus.FAILED, valId },
+          data: {
+            status: TransactionStatus.FAILED,
+            valId,
+            gatewayPayload: validationResponse,
+          },
         });
         return false;
       }
@@ -227,7 +354,11 @@ export class PaymentsService {
         );
         await this.databaseService.transaction.updateMany({
           where: { tranId, status: TransactionStatus.PENDING },
-          data: { status: TransactionStatus.FAILED, valId },
+          data: {
+            status: TransactionStatus.FAILED,
+            valId,
+            gatewayPayload: validationResponse,
+          },
         });
         return false;
       }
@@ -236,16 +367,21 @@ export class PaymentsService {
       const validatedAmount = parseFloat(
         validationResponse.amount || validationResponse.currency_amount,
       );
+      const expectedAmount = Number(transaction.amount);
       if (
         isNaN(validatedAmount) ||
-        Math.abs(validatedAmount - transaction.amount) > 1
+        Math.abs(validatedAmount - expectedAmount) > 1
       ) {
         this.logger.error(
-          `Amount mismatch for tranId: ${tranId}. Expected ${transaction.amount}, received ${validatedAmount}`,
+          `Amount mismatch for tranId: ${tranId}. Expected ${expectedAmount}, received ${validatedAmount}`,
         );
         await this.databaseService.transaction.updateMany({
           where: { tranId, status: TransactionStatus.PENDING },
-          data: { status: TransactionStatus.FAILED, valId },
+          data: {
+            status: TransactionStatus.FAILED,
+            valId,
+            gatewayPayload: validationResponse,
+          },
         });
         return false;
       }
@@ -266,6 +402,7 @@ export class PaymentsService {
                 validationResponse.card_type ||
                 validationResponse.card_issuer ||
                 "SSLCOMMERZ",
+              gatewayPayload: validationResponse,
             },
           });
 
@@ -283,8 +420,11 @@ export class PaymentsService {
             create: {
               userId: transaction.userId,
               planType: transaction.planToBuy,
+              ...(transaction.id && { transactionId: transaction.id }),
             },
-            update: {},
+            update: {
+              ...(transaction.id && { transactionId: transaction.id }),
+            },
           });
 
           return { alreadyFulfilled: false };
@@ -311,22 +451,38 @@ export class PaymentsService {
     }
   }
 
-  async handlePaymentFailure(tranId: string) {
+  async handlePaymentFailure(tranId: string, payload?: any) {
     if (!tranId) return;
+    const data: any = { status: TransactionStatus.FAILED };
+    if (
+      payload &&
+      typeof payload === "object" &&
+      Object.keys(payload).length > 0
+    ) {
+      data.gatewayPayload = payload;
+    }
     const result = await this.databaseService.transaction.updateMany({
       where: { tranId, status: TransactionStatus.PENDING },
-      data: { status: TransactionStatus.FAILED },
+      data,
     });
     if (result.count > 0) {
       this.logger.log(`Marked transaction ${tranId} as FAILED`);
     }
   }
 
-  async handlePaymentCancel(tranId: string) {
+  async handlePaymentCancel(tranId: string, payload?: any) {
     if (!tranId) return;
+    const data: any = { status: TransactionStatus.CANCELLED };
+    if (
+      payload &&
+      typeof payload === "object" &&
+      Object.keys(payload).length > 0
+    ) {
+      data.gatewayPayload = payload;
+    }
     const result = await this.databaseService.transaction.updateMany({
       where: { tranId, status: TransactionStatus.PENDING },
-      data: { status: TransactionStatus.CANCELLED },
+      data,
     });
     if (result.count > 0) {
       this.logger.log(`Marked transaction ${tranId} as CANCELLED`);
@@ -337,6 +493,9 @@ export class PaymentsService {
     return this.databaseService.userPurchase.findMany({
       where: { userId },
       orderBy: { purchasedAt: "desc" },
+      include: {
+        plan: true,
+      },
     });
   }
 
@@ -351,8 +510,332 @@ export class PaymentsService {
     status: "success" | "failed" | "cancelled",
     tranId: string,
   ): string {
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
-    return `${frontendUrl}/payment-status?status=${status}&tran_id=${tranId || ""}`;
+    const frontendUrl = (
+      process.env.FRONTEND_URL || "http://localhost:5173"
+    ).replace(/\/+$/, "");
+
+    return `${frontendUrl}/payments/payment-status?status=${status}&tran_id=${tranId || ""}`;
+  }
+
+  async getTransactionStatus(tranId: string, requestingUser?: any) {
+    if (!tranId || !tranId.trim()) {
+      throw new BadRequestException("Transaction ID is required");
+    }
+
+    const cleanTranId = tranId.trim();
+
+    let transaction = await this.databaseService.transaction.findUnique({
+      where: { tranId: cleanTranId },
+      include: {
+        plan: true,
+        user: {
+          select: {
+            id: true,
+            email: true,
+            fullName: true,
+            firstName: true,
+            lastName: true,
+            role: true,
+          },
+        },
+        purchase: true,
+      },
+    });
+
+    if (!transaction) {
+      throw new NotFoundException(
+        `Payment transaction with ID '${cleanTranId}' not found`,
+      );
+    }
+
+    // If transaction is still PENDING, perform a real-time gateway status query
+    if (transaction.status === TransactionStatus.PENDING) {
+      try {
+        const queryResult =
+          await this.sslcommerz.transactionQueryByTransactionId({
+            tran_id: cleanTranId,
+          });
+
+        const item = queryResult?.element?.[0];
+        const itemStatus = item?.status?.toUpperCase();
+
+        if (itemStatus === "VALID" || itemStatus === "VALIDATED") {
+          this.logger.log(
+            `Live Status Query: Fulfilling pending transaction ${cleanTranId}`,
+          );
+          await this.validateAndFulfillPayment(
+            item.val_id,
+            cleanTranId,
+            item.card_type,
+          );
+          transaction = await this.databaseService.transaction.findUnique({
+            where: { tranId: cleanTranId },
+            include: {
+              plan: true,
+              user: {
+                select: {
+                  id: true,
+                  email: true,
+                  fullName: true,
+                  firstName: true,
+                  lastName: true,
+                  role: true,
+                },
+              },
+              purchase: true,
+            },
+          });
+        } else if (itemStatus === "FAILED") {
+          await this.handlePaymentFailure(cleanTranId, item);
+          transaction = await this.databaseService.transaction.findUnique({
+            where: { tranId: cleanTranId },
+            include: {
+              plan: true,
+              user: {
+                select: {
+                  id: true,
+                  email: true,
+                  fullName: true,
+                  firstName: true,
+                  lastName: true,
+                  role: true,
+                },
+              },
+              purchase: true,
+            },
+          });
+        } else if (itemStatus === "CANCELLED") {
+          await this.handlePaymentCancel(cleanTranId, item);
+          transaction = await this.databaseService.transaction.findUnique({
+            where: { tranId: cleanTranId },
+            include: {
+              plan: true,
+              user: {
+                select: {
+                  id: true,
+                  email: true,
+                  fullName: true,
+                  firstName: true,
+                  lastName: true,
+                  role: true,
+                },
+              },
+              purchase: true,
+            },
+          });
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Live Status Query: Failed to query gateway for tranId ${cleanTranId}: ${err.message}`,
+        );
+      }
+    }
+
+    if (!transaction) {
+      throw new NotFoundException(
+        `Payment transaction with ID '${cleanTranId}' not found`,
+      );
+    }
+
+    // Access control:
+    // If a user is logged in, verify they own this transaction (or are an admin)
+    const requestingUserId =
+      requestingUser?.id || requestingUser?.userId || requestingUser?.sub;
+    const isAdmin = requestingUser?.role === Role.ADMIN;
+
+    if (
+      requestingUserId &&
+      !isAdmin &&
+      requestingUserId !== transaction.userId
+    ) {
+      throw new ForbiddenException(
+        "You do not have permission to view this transaction",
+      );
+    }
+
+    const isOwnerOrAdmin =
+      isAdmin ||
+      (Boolean(requestingUserId) && requestingUserId === transaction.userId);
+
+    // Helpers to mask PII if requested anonymously
+    const maskEmail = (email?: string | null): string | null => {
+      if (!email) return null;
+      const parts = email.split("@");
+      if (parts.length !== 2) return "***";
+      const [u, domain] = parts;
+      if (u.length <= 2) return `${u[0]}***@${domain}`;
+      return `${u.slice(0, 2)}***@${domain}`;
+    };
+
+    const maskName = (name?: string | null): string => {
+      if (!name) return "Learner";
+      const words = name.trim().split(/\s+/);
+      return words
+        .map((w) =>
+          w.length > 1 ? `${w[0]}${"*".repeat(Math.min(w.length - 1, 5))}` : w,
+        )
+        .join(" ");
+    };
+
+    const fallbackPlan = PLAN_CONFIGS[transaction.planToBuy];
+
+    let features: string[] = [];
+    if (transaction.plan?.features) {
+      if (Array.isArray(transaction.plan.features)) {
+        features = transaction.plan.features as string[];
+      } else if (typeof transaction.plan.features === "string") {
+        try {
+          features = JSON.parse(transaction.plan.features);
+        } catch {
+          features = fallbackPlan?.features || [];
+        }
+      }
+    } else {
+      features = fallbackPlan?.features || [];
+    }
+
+    const planDetails = {
+      planType: transaction.planToBuy,
+      title:
+        transaction.plan?.title || fallbackPlan?.title || transaction.planToBuy,
+      description:
+        transaction.plan?.description || fallbackPlan?.description || "",
+      category: transaction.plan?.category || fallbackPlan?.category,
+      price: Number(
+        transaction.plan?.price ?? fallbackPlan?.price ?? transaction.amount,
+      ),
+      currency:
+        transaction.plan?.currency ||
+        fallbackPlan?.currency ||
+        transaction.currency,
+      features,
+    };
+
+    const rawCustomerName =
+      transaction.user?.fullName ||
+      [transaction.user?.firstName, transaction.user?.lastName]
+        .filter(Boolean)
+        .join(" ") ||
+      "Mokushi Learner";
+
+    const customer = {
+      name: isOwnerOrAdmin ? rawCustomerName : maskName(rawCustomerName),
+      email: isOwnerOrAdmin
+        ? transaction.user?.email || null
+        : maskEmail(transaction.user?.email),
+    };
+
+    const payload = (transaction.gatewayPayload || {}) as Record<string, any>;
+    const gatewayDetails = {
+      bankTranId: payload?.bank_tran_id || payload?.bank_txn_id || null,
+      cardType:
+        payload?.card_type ||
+        payload?.card_issuer ||
+        transaction.paymentMethod ||
+        null,
+      cardBrand: payload?.card_brand || null,
+      cardIssuer: payload?.card_issuer || null,
+    };
+
+    const isSuccess = transaction.status === TransactionStatus.SUCCESS;
+    const isFailed = transaction.status === TransactionStatus.FAILED;
+    const isCancelled = transaction.status === TransactionStatus.CANCELLED;
+    const isPending = transaction.status === TransactionStatus.PENDING;
+
+    let failureReason: string | null = null;
+    if (isFailed) {
+      failureReason =
+        payload?.failedreason ||
+        payload?.error ||
+        "Payment was declined or failed at the payment gateway.";
+    } else if (isCancelled) {
+      failureReason = "Payment was cancelled by the user.";
+    }
+
+    let message = "";
+    switch (transaction.status) {
+      case TransactionStatus.SUCCESS:
+        message = `Payment completed successfully! Your ${planDetails.title} plan is now active.`;
+        break;
+      case TransactionStatus.FAILED:
+        message =
+          failureReason ||
+          "Payment was unsuccessful or declined. You have not been charged.";
+        break;
+      case TransactionStatus.CANCELLED:
+        message = "Payment was cancelled. You have not been charged.";
+        break;
+      case TransactionStatus.PENDING:
+        message =
+          "Payment is currently pending verification. Please refresh in a few moments.";
+        break;
+    }
+
+    // Access summary
+    let accessSummary: {
+      hasN5: boolean;
+      hasN4: boolean;
+      hasRapidFireN5: boolean;
+      hasRapidFireN4: boolean;
+    } | null = null;
+
+    if (isSuccess || isOwnerOrAdmin) {
+      const userPurchases =
+        (await this.databaseService.userPurchase.findMany({
+          where: { userId: transaction.userId },
+        })) || [];
+
+      accessSummary = {
+        hasN5: userPurchases.some(
+          (p) =>
+            p.planType === PlanType.N5 ||
+            p.planType === PlanType.N5_N4_BUNDLE ||
+            p.planType === PlanType.N5_RAPID_FIRE_BUNDLE,
+        ),
+        hasN4: userPurchases.some(
+          (p) =>
+            p.planType === PlanType.N4 ||
+            p.planType === PlanType.N5_N4_BUNDLE ||
+            p.planType === PlanType.N4_RAPID_FIRE_BUNDLE,
+        ),
+        hasRapidFireN5: userPurchases.some(
+          (p) =>
+            p.planType === PlanType.RAPID_FIRE_N5 ||
+            p.planType === PlanType.N5_RAPID_FIRE_BUNDLE,
+        ),
+        hasRapidFireN4: userPurchases.some(
+          (p) =>
+            p.planType === PlanType.RAPID_FIRE_N4 ||
+            p.planType === PlanType.N4_RAPID_FIRE_BUNDLE,
+        ),
+      };
+    }
+
+    return {
+      tranId: transaction.tranId,
+      valId: transaction.valId || null,
+      status: transaction.status,
+      isSuccess,
+      isFailed,
+      isCancelled,
+      isPending,
+      amount: Number(transaction.amount),
+      currency: transaction.currency,
+      paymentMethod: transaction.paymentMethod,
+      plan: planDetails,
+      customer,
+      message,
+      failureReason,
+      gatewayDetails: isOwnerOrAdmin
+        ? gatewayDetails
+        : { cardType: gatewayDetails.cardType },
+      accessSummary,
+      purchasedAt:
+        transaction.purchase?.purchasedAt ||
+        (isSuccess ? transaction.updatedAt : null),
+      createdAt: transaction.createdAt,
+      updatedAt: transaction.updatedAt,
+    };
   }
 
   async adminGetSubscriptions(params: {
@@ -436,34 +919,43 @@ export class PaymentsService {
       }),
     ]);
 
-    const hasFullAccess = purchases.some(
-      (p) => p.planType === PlanType.FULL_ACCESS_BUNDLE,
+    const hasN5 = purchases.some(
+      (p) =>
+        p.planType === PlanType.N5 ||
+        p.planType === PlanType.N5_N4_BUNDLE ||
+        p.planType === PlanType.N5_RAPID_FIRE_BUNDLE,
     );
-    const hasN5 =
-      hasFullAccess || purchases.some((p) => p.planType === PlanType.N5_BUNDLE);
-    const hasN4 =
-      hasFullAccess || purchases.some((p) => p.planType === PlanType.N4_BUNDLE);
-    const hasRapidFire =
-      hasFullAccess ||
-      purchases.some((p) => p.planType === PlanType.RAPID_FIRE_BUNDLE);
+    const hasN4 = purchases.some(
+      (p) =>
+        p.planType === PlanType.N4 ||
+        p.planType === PlanType.N5_N4_BUNDLE ||
+        p.planType === PlanType.N4_RAPID_FIRE_BUNDLE,
+    );
+    const hasRapidFireN5 = purchases.some(
+      (p) =>
+        p.planType === PlanType.RAPID_FIRE_N5 ||
+        p.planType === PlanType.N5_RAPID_FIRE_BUNDLE,
+    );
+    const hasRapidFireN4 = purchases.some(
+      (p) =>
+        p.planType === PlanType.RAPID_FIRE_N4 ||
+        p.planType === PlanType.N4_RAPID_FIRE_BUNDLE,
+    );
 
     return {
       user,
       accessSummary: {
-        hasFullAccess,
         hasN5,
         hasN4,
-        hasRapidFire,
+        hasRapidFireN5,
+        hasRapidFireN4,
       },
       purchases,
       transactions,
     };
   }
 
-  async adminValidatePurchase(
-    dto: AdminValidatePurchaseDto,
-    adminId?: string,
-  ) {
+  async adminValidatePurchase(dto: AdminValidatePurchaseDto, adminId?: string) {
     const user = await this.databaseService.user.findUnique({
       where: { id: dto.userId },
     });
@@ -472,7 +964,9 @@ export class PaymentsService {
       throw new NotFoundException("User not found");
     }
 
-    const planConfig = PLAN_CONFIGS[dto.planType];
+    const plan = await this.databaseService.paymentPlan.findUnique({
+      where: { planType: dto.planType },
+    });
     const auditNote = dto.reason
       ? `ADMIN_MANUAL: ${dto.reason}`
       : "ADMIN_MANUAL";
@@ -514,8 +1008,8 @@ export class PaymentsService {
               userId: dto.userId,
               tranId: adminTranId,
               valId: "ADMIN_VALIDATED",
-              amount: planConfig?.price || 0,
-              currency: planConfig?.currency || "BDT",
+              amount: plan?.price || 0,
+              currency: plan?.currency || "BDT",
               planToBuy: dto.planType,
               status: TransactionStatus.SUCCESS,
               paymentMethod: auditNote,
@@ -533,8 +1027,15 @@ export class PaymentsService {
           create: {
             userId: dto.userId,
             planType: dto.planType,
+            ...(updatedOrCreatedTx.id && {
+              transactionId: updatedOrCreatedTx.id,
+            }),
           },
-          update: {},
+          update: {
+            ...(updatedOrCreatedTx.id && {
+              transactionId: updatedOrCreatedTx.id,
+            }),
+          },
         });
 
         await tx.auditLog.create({
@@ -545,7 +1046,7 @@ export class PaymentsService {
             details: {
               planType: dto.planType,
               tranId: updatedOrCreatedTx.tranId,
-              amount: planConfig?.price || 0,
+              amount: plan?.price || 0,
               reason: dto.reason || "Manual validation by admin",
             },
           },
@@ -566,6 +1067,34 @@ export class PaymentsService {
     };
   }
 
+  async adminGetAllPlans() {
+    return this.databaseService.paymentPlan.findMany({
+      orderBy: [{ category: "asc" }, { price: "asc" }],
+    });
+  }
+
+  async adminUpdatePlan(planType: PlanType, dto: UpdatePaymentPlanDto) {
+    const plan = await this.databaseService.paymentPlan.findUnique({
+      where: { planType },
+    });
+    if (!plan) {
+      throw new NotFoundException(`Plan '${planType}' not found`);
+    }
+
+    return this.databaseService.paymentPlan.update({
+      where: { planType },
+      data: {
+        ...(dto.title !== undefined && { title: dto.title }),
+        ...(dto.description !== undefined && { description: dto.description }),
+        ...(dto.price !== undefined && { price: dto.price }),
+        ...(dto.currency !== undefined && { currency: dto.currency }),
+        ...(dto.category !== undefined && { category: dto.category }),
+        ...(dto.features !== undefined && { features: dto.features }),
+        ...(dto.isActive !== undefined && { isActive: dto.isActive }),
+      },
+    });
+  }
+
   async adminInvalidatePurchase(
     dto: AdminInvalidatePurchaseDto,
     adminId?: string,
@@ -578,15 +1107,16 @@ export class PaymentsService {
       throw new NotFoundException("User not found");
     }
 
-    const existingPurchase =
-      await this.databaseService.userPurchase.findUnique({
+    const existingPurchase = await this.databaseService.userPurchase.findUnique(
+      {
         where: {
           userId_planType: {
             userId: dto.userId,
             planType: dto.planType,
           },
         },
-      });
+      },
+    );
 
     if (!existingPurchase) {
       throw new NotFoundException(
@@ -608,18 +1138,27 @@ export class PaymentsService {
         },
       });
 
-      const latestTx = await tx.transaction.findFirst({
-        where: {
-          userId: dto.userId,
-          planToBuy: dto.planType,
-          status: TransactionStatus.SUCCESS,
-        },
-        orderBy: { createdAt: "desc" },
-      });
+      let targetTx: Transaction | null = null;
+      if (existingPurchase.transactionId) {
+        targetTx = await tx.transaction.findUnique({
+          where: { id: existingPurchase.transactionId },
+        });
+      }
 
-      if (latestTx) {
+      if (!targetTx) {
+        targetTx = await tx.transaction.findFirst({
+          where: {
+            userId: dto.userId,
+            planToBuy: dto.planType,
+            status: TransactionStatus.SUCCESS,
+          },
+          orderBy: { createdAt: "desc" },
+        });
+      }
+
+      if (targetTx) {
         await tx.transaction.update({
-          where: { id: latestTx.id },
+          where: { id: targetTx.id },
           data: {
             status: TransactionStatus.CANCELLED,
             paymentMethod: auditNote,
@@ -634,8 +1173,8 @@ export class PaymentsService {
           targetId: dto.userId,
           details: {
             planType: dto.planType,
-            transactionId: latestTx?.id || null,
-            tranId: latestTx?.tranId || null,
+            transactionId: targetTx?.id || null,
+            tranId: targetTx?.tranId || null,
             reason: dto.reason || "Manual revocation by admin",
           },
         },
@@ -760,8 +1299,8 @@ export class PaymentsService {
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
 
-    const pendingTransactions =
-      await this.databaseService.transaction.findMany({
+    const pendingTransactions = await this.databaseService.transaction.findMany(
+      {
         where: {
           status: TransactionStatus.PENDING,
           createdAt: {
@@ -771,7 +1310,8 @@ export class PaymentsService {
         },
         take: batchSize,
         orderBy: { createdAt: "asc" },
-      });
+      },
+    );
 
     let fulfilled = 0;
     let expired = 0;

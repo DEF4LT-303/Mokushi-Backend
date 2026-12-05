@@ -63,7 +63,7 @@ The payment system is built on **NestJS**, **Prisma ORM (MySQL)**, and **SSLComm
                                      │
                                      ▼
    4. HTTP 302 Redirect to Frontend:
-      `${FRONTEND_URL}/payment-status?status=success&tran_id=${tranId}`
+      `${FRONTEND_URL}/payments/payment-status?status=success&tran_id=${tranId}`
 ```
 
 ---
@@ -74,10 +74,13 @@ Configured in `src/payments/constants/plans.constant.ts`:
 
 | Plan Enum | Display Name | Price (BDT) | Granted Features |
 | :--- | :--- | :---: | :--- |
-| `N5_BUNDLE` | JLPT N5 Master Bundle | ৳499 | All N5 Grammar, Vocabulary, Kanji modules & mock quizzes |
-| `N4_BUNDLE` | JLPT N4 Accelerator Bundle | ৳699 | All N4 Grammar, Vocabulary, Kanji modules & mock quizzes |
-| `RAPID_FIRE_BUNDLE` | Unlimited Rapid Fire Pass | ৳299 | Unlimited daily Rapid Fire practice (removes 3 sessions/day limit) |
-| `FULL_ACCESS_BUNDLE` | Complete Japanese Mastery | ৳999 | Unlocks **all** N5, N4, and unlimited Rapid Fire |
+| `N5` | JLPT N5 | ৳499 | All premium N5 Grammar, Vocabulary, Kanji modules & mock quizzes |
+| `N4` | JLPT N4 | ৳699 | All premium N4 Grammar, Vocabulary, Kanji modules & mock quizzes |
+| `RAPID_FIRE_N5` | Rapid Fire N5 | ৳299 | All premium JLPT N5 Rapid-Fire vocabulary drills |
+| `RAPID_FIRE_N4` | Rapid Fire N4 | ৳399 | All premium JLPT N4 Rapid-Fire vocabulary drills |
+| `N5_N4_BUNDLE` | JLPT N5 + N4 Bundle | ৳999 | All premium JLPT N5 and N4 modules & quizzes (without Rapid Fire) |
+| `N5_RAPID_FIRE_BUNDLE` | JLPT N5 + Rapid Fire Bundle | ৳699 | All premium JLPT N5 modules and JLPT N5 Rapid-Fire drills |
+| `N4_RAPID_FIRE_BUNDLE` | JLPT N4 + Rapid Fire Bundle | ৳899 | All premium JLPT N4 modules and JLPT N4 Rapid-Fire drills |
 
 ---
 
@@ -163,7 +166,7 @@ Initiates a payment session with SSLCommerz.
 - **Body**:
   ```json
   {
-    "planType": "N5_BUNDLE",
+    "planType": "N5",
     "cusPhone": "01700000000",
     "cusAddress": "Dhaka, Bangladesh"
   }
@@ -175,7 +178,7 @@ Initiates a payment session with SSLCommerz.
     "tranId": "MK_1791637967558_1234",
     "amount": 499,
     "currency": "BDT",
-    "planType": "N5_BUNDLE"
+    "planType": "N5"
   }
   ```
 
@@ -194,21 +197,29 @@ Returns transaction history for the authenticated user.
 #### `POST /api/payments/success`
 SSLCommerz browser redirect endpoint on successful payment.
 - Validates transaction, updates status, provisions purchase, and redirects user to:
-  `${FRONTEND_URL}/payment-status?status=success&tran_id=${tranId}`
+  `${FRONTEND_URL}/payments/payment-status?status=success&tran_id=${tranId}`
 
 #### `POST /api/payments/fail`
 SSLCommerz browser redirect endpoint on failed payment.
 - Updates status to `FAILED` and redirects user to:
-  `${FRONTEND_URL}/payment-status?status=failed&tran_id=${tranId}`
+  `${FRONTEND_URL}/payments/payment-status?status=failed&tran_id=${tranId}`
 
 #### `POST /api/payments/cancel`
 SSLCommerz browser redirect endpoint on cancelled payment.
 - Updates status to `CANCELLED` and redirects user to:
-  `${FRONTEND_URL}/payment-status?status=cancelled&tran_id=${tranId}`
+  `${FRONTEND_URL}/payments/payment-status?status=cancelled&tran_id=${tranId}`
 
 #### `POST /api/payments/ipn`
 SSLCommerz Instant Payment Notification (IPN) server-to-server webhook.
 - Asynchronously processes payment confirmation or failure.
+
+#### `GET /api/payments/status/:tranId` & `GET /api/payments/status?tran_id={tranId}`
+Fetch comprehensive payment status and transaction details for the frontend `/payments/payment-status` page.
+- **Route Param or Query**: `tranId` as route param, or `tran_id` / `tranId` as query param.
+- **Auth**: Optional JWT (`OptionalJwtGuard`). If authenticated, verifies ownership (or ADMIN role) and returns full customer information and updated content access summary. If unauthenticated, safely returns transaction status and plan info while masking customer PII.
+- **Auto-Reconciliation**: If the transaction is still `PENDING` when queried, performs a live gateway query against SSLCommerz to validate and fulfill in real time if paid.
+- **Response**: Status (`SUCCESS`, `FAILED`, `CANCELLED`, `PENDING`), boolean flags (`isSuccess`, `isFailed`, `isCancelled`, `isPending`), amount, currency, payment method, plan details, user-friendly `message`, `failureReason`, `gatewayDetails`, `accessSummary`, and timestamps.
+- **Aliases**: Also available at `/api/payments/payment-status/:tranId` and `/api/payments/payment-status`.
 
 ---
 
@@ -232,7 +243,7 @@ Manually validate or grant a plan purchase for a user.
   ```json
   {
     "userId": "uuid-here",
-    "planType": "FULL_ACCESS_BUNDLE",
+    "planType": "N5_N4_BUNDLE",
     "tranId": "optional-existing-tran-id",
     "reason": "VIP grant"
   }
@@ -245,7 +256,7 @@ Manually revoke a plan purchase from a user.
   ```json
   {
     "userId": "uuid-here",
-    "planType": "FULL_ACCESS_BUNDLE",
+    "planType": "N5_N4_BUNDLE",
     "reason": "Customer refunded"
   }
   ```
@@ -273,10 +284,13 @@ Manually triggers the background reconciliation job.
 
 ```prisma
 enum PlanType {
-  N5_BUNDLE
-  N4_BUNDLE
-  RAPID_FIRE_BUNDLE
-  FULL_ACCESS_BUNDLE
+  N5
+  N4
+  RAPID_FIRE_N5
+  RAPID_FIRE_N4
+  N5_N4_BUNDLE
+  N5_RAPID_FIRE_BUNDLE
+  N4_RAPID_FIRE_BUNDLE
 }
 
 enum TransactionStatus {

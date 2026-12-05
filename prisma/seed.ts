@@ -1,6 +1,8 @@
 import { faker } from '@faker-js/faker';
-import { CategoryType, JlptLevel, PrismaClient, QuestionType, Role } from '@prisma/client';
+import { CategoryType, JlptLevel, PlanCategory, PlanType, PrismaClient, QuestionType, Role, UserAttemptStatus } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import * as fs from 'fs';
+import * as path from 'path';
 
 const prisma = new PrismaClient();
 
@@ -106,16 +108,28 @@ async function main() {
   }
 
   if (shouldRun('rapid-fire') || shouldRun('rapidfire')) {
-    const seedTitles = ['Rapid Fire N5 Vocabulary', 'Rapid Fire N5 Kanji'];
-    // Remove previous seed overall stats (cascades to lesson stats & words)
+    // Remove previous seed user hard words & overall stats
+    await prisma.hardWord.deleteMany({ where: { user: { email: { contains: 'seed+' } } } });
     await prisma.rapidFireOverallStat.deleteMany({ where: { user: { email: { contains: 'seed+' } } } });
 
-    // Build seed data and create overall stats with nested lesson stats + words
+    // Build seed data from English lesson files
     rapidFireLessons = await createRapidFireLessons();
-    if (users.length && rapidFireLessons.length) {
-      rapidFireOverallStats = await createRapidFireStats(users, rapidFireLessons);
+
+    // Use users created in this run or fetch existing seed users
+    const usersForStats = users.length
+      ? users
+      : await prisma.user.findMany({ where: { email: { contains: 'seed+' } }, take: 5 });
+
+    if (usersForStats.length && rapidFireLessons.length) {
+      rapidFireOverallStats = await createRapidFireStats(usersForStats, rapidFireLessons);
       console.log(`📊 Created ${rapidFireOverallStats.length} sample rapid-fire stats`);
     }
+  }
+
+  // Create or update payment plans
+  if (shouldRun('plans') || shouldRun('payment-plans')) {
+    const seededPlans = await createPaymentPlans();
+    console.log(`💳 Created/updated ${seededPlans.length} payment plans`);
   }
 
   console.log('✅ Database seeding completed successfully!');
@@ -664,51 +678,117 @@ function generateExplanation(questionType: QuestionType) {
 }
 
 
-// Create sample user attempts and user answers for the first quiz
-async function createRapidFireLessons() {
-  const rapidFireLessons: any[] = [];
+interface EnglishLessonWord {
+  word: string;
+  reading: string;
+  romaji: string;
+  meaning: string;
+  lesson: number;
+}
 
-  const lessonSeedData = [
-    {
-      title: 'Rapid Fire N5 Vocabulary',
-      lessonNumber: 1,
-      jlptLevel: JlptLevel.N5,
-      words: [
-        { word: 'たべもの', reading: 'たべもの', romaji: 'tabemono', meaning: 'food' },
-        { word: 'のみもの', reading: 'のみもの', romaji: 'nomimono', meaning: 'drink' },
-        { word: 'いえ', reading: 'いえ', romaji: 'ie', meaning: 'house' },
-        { word: 'ともだち', reading: 'ともだち', romaji: 'tomodachi', meaning: 'friend' },
-        { word: 'がっこう', reading: 'がっこう', romaji: 'gakkou', meaning: 'school' },
-      ],
-    },
-    {
-      title: 'Rapid Fire N5 Kanji',
-      lessonNumber: 2,
-      jlptLevel: JlptLevel.N5,
-      words: [
-        { word: '人', reading: 'ひと', romaji: 'hito', meaning: 'person' },
-        { word: '大', reading: 'だい', romaji: 'dai', meaning: 'big' },
-        { word: '小', reading: 'しょう', romaji: 'shou', meaning: 'small' },
-        { word: '山', reading: 'やま', romaji: 'yama', meaning: 'mountain' },
-        { word: '川', reading: 'かわ', romaji: 'kawa', meaning: 'river' },
-      ],
-    },
+function getEnglishDataDir(): string {
+  const candidatePaths = [
+    path.resolve(__dirname, '../../English'),
+    path.resolve(__dirname, '../English'),
+    path.resolve(process.cwd(), '../English'),
+    path.resolve(process.cwd(), 'English'),
+    path.resolve(process.cwd(), '../..', 'English'),
   ];
 
-  for (const seed of lessonSeedData) {
-    const rapidFireLesson = await prisma.rapidFireLesson.create({
-      data: {
-        title: seed.title,
-        lessonNumber: seed.lessonNumber,
-        jlptLevel: seed.jlptLevel,
-        words: { create: seed.words },
-      },
-      include: { words: true },
-    });
-    rapidFireLessons.push(rapidFireLesson);
+  for (const candidate of candidatePaths) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
   }
 
-  return rapidFireLessons;
+  throw new Error(
+    `English lessons folder not found. Searched paths:\n${candidatePaths.join('\n')}`,
+  );
+}
+
+// Create rapid-fire lessons and word bank from English/lesson*.json files
+async function createRapidFireLessons() {
+  const englishDir = getEnglishDataDir();
+  console.log(`📂 Reading English lesson data from: ${englishDir}`);
+
+  const files = fs
+    .readdirSync(englishDir)
+    .filter((file) => /^lesson\d+\.json$/i.test(file));
+
+  // Sort files numerically by lesson number
+  files.sort((a, b) => {
+    const numA = parseInt(a.replace(/\D/g, ''), 10);
+    const numB = parseInt(b.replace(/\D/g, ''), 10);
+    return numA - numB;
+  });
+
+  const createdLessons: any[] = [];
+  let totalWordsCount = 0;
+
+  for (const file of files) {
+    const filePath = path.join(englishDir, file);
+    const fileContent = fs.readFileSync(filePath, 'utf-8');
+    const rawWords: EnglishLessonWord[] = JSON.parse(fileContent);
+
+    if (!rawWords.length) {
+      continue;
+    }
+
+    const lessonNumber = rawWords[0].lesson;
+    const isPremium = lessonNumber > 5; // Free: lessons 1-5; Premium: lessons 6-25
+    const title = `Lesson ${lessonNumber}: Vocabulary`;
+
+    // Upsert the lesson record
+    const rapidFireLesson = await prisma.rapidFireLesson.upsert({
+      where: {
+        jlptLevel_lessonNumber: {
+          jlptLevel: JlptLevel.N5,
+          lessonNumber,
+        },
+      },
+      update: {
+        title,
+        isPremium,
+      },
+      create: {
+        title,
+        lessonNumber,
+        jlptLevel: JlptLevel.N5,
+        isPremium,
+      },
+    });
+
+    // Clean up existing words for this lesson before seeding fresh words
+    await prisma.rapidFireWord.deleteMany({
+      where: { rapidFireLessonId: rapidFireLesson.id },
+    });
+
+    // Batch insert vocabulary words
+    await prisma.rapidFireWord.createMany({
+      data: rawWords.map((item) => ({
+        word: item.word.trim(),
+        reading: item.reading.trim(),
+        romaji: item.romaji.trim(),
+        meaning: item.meaning.trim(),
+        rapidFireLessonId: rapidFireLesson.id,
+      })),
+    });
+
+    const fullLesson = await prisma.rapidFireLesson.findUnique({
+      where: { id: rapidFireLesson.id },
+      include: { words: true },
+    });
+
+    if (fullLesson) {
+      createdLessons.push(fullLesson);
+      totalWordsCount += fullLesson.words.length;
+    }
+  }
+
+  console.log(
+    `⚡ Seeded ${createdLessons.length} rapid-fire lessons with ${totalWordsCount} vocabulary words`,
+  );
+  return createdLessons;
 }
 
 async function createRapidFireStats(users: any[], rapidFireLessons: any[]) {
@@ -717,14 +797,23 @@ async function createRapidFireStats(users: any[], rapidFireLessons: any[]) {
 
   const seedUser = users.find((u: any) => u.email?.includes('seed+')) || users[0];
   if (!seedUser) return overallStats;
-  // Create one overall stat for the seed user and nested lesson stats that reference the static lessons
+
+  // Clean up any existing overall stat and hard words for this seed user and level
+  await prisma.hardWord.deleteMany({
+    where: { userId: seedUser.id },
+  });
+  await prisma.rapidFireOverallStat.deleteMany({
+    where: { userId: seedUser.id, jlptLevel: JlptLevel.N5 },
+  });
+
+  const firstLesson = rapidFireLessons[0];
   const overallStat = await prisma.rapidFireOverallStat.create({
     data: {
       userId: seedUser.id,
-      jlptLevel: rapidFireLessons[0].jlptLevel,
+      jlptLevel: JlptLevel.N5,
       masteryRate: 80,
       totalHardWords: 2,
-      totalLessons: 25,
+      totalLessons: rapidFireLessons.length,
       totalAnswers: 10,
       totalCorrect: 8,
       lessonStats: {
@@ -733,24 +822,28 @@ async function createRapidFireStats(users: any[], rapidFireLessons: any[]) {
           userId: seedUser.id,
           lessonNumber: lesson.lessonNumber,
           totalWords: lesson.words.length,
-          masteryRate: 80,
-          totalAnswers: 10,
-          totalCorrect: 8,
-          lastPracticed: new Date(),
+          masteryRate: lesson.lessonNumber === 1 ? 80 : 0,
+          totalAnswers: lesson.lessonNumber === 1 ? 10 : 0,
+          totalCorrect: lesson.lessonNumber === 1 ? 8 : 0,
+          lastPracticed: lesson.lessonNumber === 1 ? new Date() : null,
         })),
       },
       lessonsPracticed: {
-        connect: [{ id: rapidFireLessons[0].id }],
+        connect: [{ id: firstLesson.id }],
       },
     },
     include: { lessonStats: true },
   });
 
   overallStats.push(overallStat);
+
   // create some sample HardWord entries for the seed user (mark first two words of first lesson as hard)
   try {
-    const firstLessonWords = rapidFireLessons[0]?.words || [];
-    const hardRecords = firstLessonWords.slice(0, 2).map((w: any) => ({ userId: seedUser.id, rapidFireWordId: w.id }));
+    const firstLessonWords = firstLesson?.words || [];
+    const hardRecords = firstLessonWords.slice(0, 2).map((w: any) => ({
+      userId: seedUser.id,
+      rapidFireWordId: w.id,
+    }));
     if (hardRecords.length) {
       await prisma.hardWord.createMany({ data: hardRecords });
     }
@@ -777,7 +870,7 @@ async function createSampleAttempts(users: any[], quizzes: any[]) {
         userId: user.id,
         quizId: quiz.id,
         score: 0,
-        completed: true,
+        status: UserAttemptStatus.COMPLETED,
         startedAt: new Date(),
         submittedAt: new Date(),
       },
@@ -869,6 +962,135 @@ async function createQuizzes(questions: any[], modules: any[], quizConfigs: any[
   }
 
   return quizzes;
+}
+
+async function createPaymentPlans() {
+  const plans = [
+    {
+      planType: PlanType.N5,
+      category: PlanCategory.CORE_MODULE,
+      title: 'JLPT N5',
+      description: 'Unlock all premium JLPT N5 modules, lessons, and quizzes permanently.',
+      price: 499,
+      currency: 'BDT',
+      features: [
+        'Access all premium N5 Grammar and Vocab Modules',
+        'Unlimited N5 Quizzes and Tests',
+        'Grammar rule explanations and examples',
+        'Lifetime access',
+      ],
+      isActive: true,
+    },
+    {
+      planType: PlanType.N4,
+      category: PlanCategory.CORE_MODULE,
+      title: 'JLPT N4',
+      description: 'Unlock all premium JLPT N4 modules, lessons, and quizzes permanently.',
+      price: 699,
+      currency: 'BDT',
+      features: [
+        'Access all premium JLPT N4 intermediate modules',
+        'Unlimited N4 Quizzes and Practice',
+        'Comprehensive grammar and sentence structures',
+        'Lifetime access',
+      ],
+      isActive: true,
+    },
+    {
+      planType: PlanType.RAPID_FIRE_N5,
+      category: PlanCategory.RAPID_FIRE,
+      title: 'Rapid Fire N5',
+      description: 'Unlock all premium JLPT N5 rapid-fire vocabulary drill lessons permanently.',
+      price: 299,
+      currency: 'BDT',
+      features: [
+        'Access all premium N5 Rapid-Fire vocabulary drills',
+        'Master N5 vocabulary under time pressure',
+        'Hard words tracking and bookmarking',
+        'Lifetime access',
+      ],
+      isActive: true,
+    },
+    {
+      planType: PlanType.RAPID_FIRE_N4,
+      category: PlanCategory.RAPID_FIRE,
+      title: 'Rapid Fire N4',
+      description: 'Unlock all premium JLPT N4 rapid-fire vocabulary drill lessons permanently.',
+      price: 399,
+      currency: 'BDT',
+      features: [
+        'Access all premium N4 Rapid-Fire vocabulary drills',
+        'Master N4 vocabulary under time pressure',
+        'Hard words tracking and bookmarking',
+        'Lifetime access',
+      ],
+      isActive: true,
+    },
+    {
+      planType: PlanType.N5_N4_BUNDLE,
+      category: PlanCategory.BUNDLE,
+      title: 'JLPT N5 + N4 Bundle',
+      description: 'Unlock all premium JLPT N5 and N4 modules, lessons, and quizzes (without rapid-fire).',
+      price: 999,
+      currency: 'BDT',
+      features: [
+        'All premium JLPT N5 modules, lessons, and quizzes',
+        'All premium JLPT N4 modules, lessons, and quizzes',
+        'Comprehensive grammar rules and practice tests',
+        'Lifetime access',
+      ],
+      isActive: true,
+    },
+    {
+      planType: PlanType.N5_RAPID_FIRE_BUNDLE,
+      category: PlanCategory.BUNDLE,
+      title: 'JLPT N5 + Rapid Fire Bundle',
+      description: 'Unlock all premium JLPT N5 modules, quizzes, and JLPT N5 rapid-fire drills.',
+      price: 699,
+      currency: 'BDT',
+      features: [
+        'All premium JLPT N5 modules and quizzes',
+        'All premium JLPT N5 Rapid-Fire vocabulary drills',
+        'Grammar rules, practice tests, and speed drills',
+        'Lifetime access',
+      ],
+      isActive: true,
+    },
+    {
+      planType: PlanType.N4_RAPID_FIRE_BUNDLE,
+      category: PlanCategory.BUNDLE,
+      title: 'JLPT N4 + Rapid Fire Bundle',
+      description: 'Unlock all premium JLPT N4 modules, quizzes, and JLPT N4 rapid-fire drills.',
+      price: 899,
+      currency: 'BDT',
+      features: [
+        'All premium JLPT N4 modules and quizzes',
+        'All premium JLPT N4 Rapid-Fire vocabulary drills',
+        'Comprehensive N4 grammar, quizzes, and speed drills',
+        'Lifetime access',
+      ],
+      isActive: true,
+    },
+  ];
+
+  const results: any[] = [];
+  for (const plan of plans) {
+    const upserted = await prisma.paymentPlan.upsert({
+      where: { planType: plan.planType },
+      update: {
+        category: plan.category,
+        title: plan.title,
+        description: plan.description,
+        price: plan.price,
+        currency: plan.currency,
+        features: plan.features,
+        isActive: plan.isActive,
+      },
+      create: plan,
+    });
+    results.push(upserted);
+  }
+  return results;
 }
 
 main()

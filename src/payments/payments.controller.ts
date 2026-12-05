@@ -1,10 +1,12 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Query,
   Res,
@@ -16,21 +18,32 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiParam,
   ApiQuery,
   ApiResponse,
   ApiTags,
   ApiUnauthorizedResponse,
 } from "@nestjs/swagger";
 import { SkipThrottle, Throttle } from "@nestjs/throttler";
-import { PlanType, Role, TransactionStatus } from "@prisma/client";
+import {
+  PlanCategory,
+  PlanType,
+  Role,
+  TransactionStatus,
+} from "@prisma/client";
 import { Response } from "express";
 import { CurrentUser } from "src/auth/decorators/current-user.decorator";
 import { Roles } from "src/auth/decorators/roles.decorator";
 import { JwtGuard } from "src/auth/guards/jwt.guard";
+import { OptionalJwtGuard } from "src/auth/guards/optional-jwt.guard";
 import { RolesGuard } from "src/auth/guards/roles.guard";
 import { AdminInvalidatePurchaseDto } from "./dto/admin-invalidate-purchase.dto";
 import { AdminValidatePurchaseDto } from "./dto/admin-validate-purchase.dto";
 import { InitiatePaymentDto } from "./dto/initiate-payment.dto";
+import { PaymentStatusResponseDto } from "./dto/payment-status-response.dto";
+import { QueryPaymentStatusDto } from "./dto/query-payment-status.dto";
+import { QueryPlansDto } from "./dto/query-plans.dto";
+import { UpdatePaymentPlanDto } from "./dto/update-payment-plan.dto";
 import { PaymentsService } from "./payments.service";
 
 @ApiTags("Payments")
@@ -40,12 +53,34 @@ export class PaymentsController {
 
   @Get("plans")
   @ApiOperation({ summary: "Get all available purchase plans and pricing" })
+  @ApiQuery({
+    name: "category",
+    required: false,
+    enum: PlanCategory,
+    description: "Filter plans by category (CORE_MODULE, RAPID_FIRE, BUNDLE)",
+  })
   @ApiResponse({
     status: 200,
     description: "List of plans returned successfully",
   })
-  getPlans() {
-    return this.paymentsService.getAvailablePlans();
+  async getPlans(@Query() query: QueryPlansDto) {
+    return this.paymentsService.getAvailablePlans(query.category);
+  }
+
+  @Get("plans/:planType")
+  @ApiOperation({ summary: "Get details of a specific plan" })
+  @ApiParam({
+    name: "planType",
+    enum: PlanType,
+    description: "The plan type identifier",
+  })
+  @ApiResponse({
+    status: 200,
+    description: "Plan returned successfully",
+  })
+  @ApiNotFoundResponse({ description: "Plan not found" })
+  async getPlanByType(@Param("planType") planType: PlanType) {
+    return this.paymentsService.getPlanByType(planType);
   }
 
   @Post("initiate")
@@ -113,7 +148,8 @@ export class PaymentsController {
     @Query() query?: Record<string, any>,
   ) {
     const tranId = body?.tran_id || query?.tran_id;
-    await this.paymentsService.handlePaymentFailure(tranId);
+    const payload = { ...query, ...body };
+    await this.paymentsService.handlePaymentFailure(tranId, payload);
 
     const redirectUrl = this.paymentsService.getFrontendRedirectUrl(
       "failed",
@@ -146,7 +182,8 @@ export class PaymentsController {
     @Query() query?: Record<string, any>,
   ) {
     const tranId = body?.tran_id || query?.tran_id;
-    await this.paymentsService.handlePaymentCancel(tranId);
+    const payload = { ...query, ...body };
+    await this.paymentsService.handlePaymentCancel(tranId, payload);
 
     const redirectUrl = this.paymentsService.getFrontendRedirectUrl(
       "cancelled",
@@ -190,12 +227,118 @@ export class PaymentsController {
         cardType,
       );
     } else if (status === "FAILED") {
-      await this.paymentsService.handlePaymentFailure(tranId);
+      await this.paymentsService.handlePaymentFailure(tranId, data);
     } else if (status === "CANCELLED") {
-      await this.paymentsService.handlePaymentCancel(tranId);
+      await this.paymentsService.handlePaymentCancel(tranId, data);
     }
 
     return { message: "IPN received successfully" };
+  }
+
+  @Get("status/:tranId")
+  @UseGuards(OptionalJwtGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: "Get payment status and transaction details by transaction ID",
+  })
+  @ApiParam({
+    name: "tranId",
+    description: "The transaction ID (e.g. MK_1715891234567_4821)",
+  })
+  @ApiOkResponse({
+    type: PaymentStatusResponseDto,
+    description: "Transaction details returned successfully",
+  })
+  @ApiNotFoundResponse({ description: "Transaction not found" })
+  @ApiForbiddenResponse({
+    description: "Forbidden - user does not own this transaction",
+  })
+  async getPaymentStatus(
+    @Param("tranId") tranId: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.paymentsService.getTransactionStatus(tranId, user);
+  }
+
+  @Get("status")
+  @UseGuards(OptionalJwtGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      "Get payment status and transaction details by query param (tran_id or tranId)",
+  })
+  @ApiOkResponse({
+    type: PaymentStatusResponseDto,
+    description: "Transaction details returned successfully",
+  })
+  @ApiNotFoundResponse({ description: "Transaction not found" })
+  @ApiForbiddenResponse({
+    description: "Forbidden - user does not own this transaction",
+  })
+  async getPaymentStatusByQuery(
+    @CurrentUser() user: any,
+    @Query() query: QueryPaymentStatusDto,
+  ) {
+    const tranId = query.tran_id || query.tranId;
+    if (!tranId) {
+      throw new BadRequestException(
+        "Transaction ID is required via 'tran_id' or 'tranId' query parameter",
+      );
+    }
+    return this.paymentsService.getTransactionStatus(tranId, user);
+  }
+
+  @Get("payment-status/:tranId")
+  @UseGuards(OptionalJwtGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      "Alias: Get payment status and transaction details by transaction ID",
+  })
+  @ApiParam({
+    name: "tranId",
+    description: "The transaction ID (e.g. MK_1715891234567_4821)",
+  })
+  @ApiOkResponse({
+    type: PaymentStatusResponseDto,
+    description: "Transaction details returned successfully",
+  })
+  @ApiNotFoundResponse({ description: "Transaction not found" })
+  @ApiForbiddenResponse({
+    description: "Forbidden - user does not own this transaction",
+  })
+  async getPaymentStatusAlias(
+    @Param("tranId") tranId: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.paymentsService.getTransactionStatus(tranId, user);
+  }
+
+  @Get("payment-status")
+  @UseGuards(OptionalJwtGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: "Alias: Get payment status and transaction details by query param",
+  })
+  @ApiOkResponse({
+    type: PaymentStatusResponseDto,
+    description: "Transaction details returned successfully",
+  })
+  @ApiNotFoundResponse({ description: "Transaction not found" })
+  @ApiForbiddenResponse({
+    description: "Forbidden - user does not own this transaction",
+  })
+  async getPaymentStatusByQueryAlias(
+    @CurrentUser() user: any,
+    @Query() query: QueryPaymentStatusDto,
+  ) {
+    const tranId = query.tran_id || query.tranId;
+    if (!tranId) {
+      throw new BadRequestException(
+        "Transaction ID is required via 'tran_id' or 'tranId' query parameter",
+      );
+    }
+    return this.paymentsService.getTransactionStatus(tranId, user);
   }
 
   @Get("my-purchases")
@@ -388,5 +531,40 @@ export class PaymentsController {
   @ApiForbiddenResponse({ description: "Forbidden - Admin access required" })
   async adminTriggerReconcile() {
     return this.paymentsService.reconcilePendingTransactions();
+  }
+
+  @Get("admin/plans")
+  @UseGuards(JwtGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: "Admin: View all payment plans including inactive ones",
+  })
+  @ApiOkResponse({ description: "All plans returned successfully" })
+  @ApiUnauthorizedResponse({ description: "Unauthorized" })
+  @ApiForbiddenResponse({ description: "Forbidden - Admin access required" })
+  async adminGetAllPlans() {
+    return this.paymentsService.adminGetAllPlans();
+  }
+
+  @Patch("admin/plans/:planType")
+  @UseGuards(JwtGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Admin: Update a payment plan" })
+  @ApiParam({
+    name: "planType",
+    enum: PlanType,
+    description: "The plan type identifier",
+  })
+  @ApiOkResponse({ description: "Plan updated successfully" })
+  @ApiNotFoundResponse({ description: "Plan not found" })
+  @ApiUnauthorizedResponse({ description: "Unauthorized" })
+  @ApiForbiddenResponse({ description: "Forbidden - Admin access required" })
+  async adminUpdatePlan(
+    @Param("planType") planType: PlanType,
+    @Body() dto: UpdatePaymentPlanDto,
+  ) {
+    return this.paymentsService.adminUpdatePlan(planType, dto);
   }
 }
