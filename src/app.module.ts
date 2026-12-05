@@ -14,6 +14,7 @@ import { RapidFireModule } from "./rapid-fire/rapid-fire.module";
 import { UserAttemptsModule } from "./user-attempts/user-attempts.module";
 import { UsersModule } from "./users/users.module";
 import { PaymentsModule } from "./payments/payments.module";
+import { ContactModule } from "./contact/contact.module";
 
 @Module({
   imports: [
@@ -27,6 +28,7 @@ import { PaymentsModule } from "./payments/payments.module";
     RapidFireModule,
     UserAttemptsModule,
     PaymentsModule,
+    ContactModule,
     JwtModule.register({
       secret: process.env.JWT_ACCESS_SECRET,
       signOptions: { expiresIn: process.env.JWT_ACCESS_EXPIRES_IN || "15m" },
