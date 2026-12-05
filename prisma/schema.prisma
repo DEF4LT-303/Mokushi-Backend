@@ -42,6 +42,9 @@ model User {
   rapidFireLessonStats  RapidFireLessonStat[]
   purchases             UserPurchase[]
   transactions          Transaction[]
+  submittedTickets      SupportTicket[]
+  assignedTickets       SupportTicket[]        @relation("AssignedTickets")
+  ticketResponses       TicketResponse[]
 }
 
 model RefreshToken {
@@ -475,4 +478,88 @@ model AuditLog {
   @@index([action])
   @@index([targetId])
 }
+
+enum TicketTopic {
+  PAYMENT
+  ACCOUNT
+  CONTENT
+  FEEDBACK
+  OTHER
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TicketSenderType {
+  USER
+  ADMIN
+  SYSTEM
+}
+
+model SupportTicket {
+  id           String         @id @default(uuid())
+  ticketNumber String         @unique
+
+  name         String
+  email        String
+  topic        TicketTopic
+  tranId       String?
+  message      String         @db.Text
+
+  status       TicketStatus   @default(OPEN)
+  priority     TicketPriority @default(MEDIUM)
+
+  userId       String?
+  user         User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  assignedToId String?
+  assignedTo   User?          @relation("AssignedTickets", fields: [assignedToId], references: [id], onDelete: SetNull)
+
+  adminNotes   String?        @db.Text
+  resolvedAt   DateTime?
+
+  ipAddress    String?
+  userAgent    String?
+
+  responses    TicketResponse[]
+
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  @@index([status, createdAt])
+  @@index([topic])
+  @@index([email])
+  @@index([userId])
+  @@index([tranId])
+  @@index([assignedToId])
+}
+
+model TicketResponse {
+  id         String           @id @default(uuid())
+  ticketId   String
+  ticket     SupportTicket    @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  authorId   String?
+  author     User?            @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  senderType TicketSenderType @default(ADMIN)
+  message    String           @db.Text
+  isInternal Boolean          @default(false)
+
+  createdAt  DateTime         @default(now())
+
+  @@index([ticketId, createdAt])
+}
+
 
