@@ -562,4 +562,21 @@ model TicketResponse {
   @@index([ticketId, createdAt])
 }
 
+model TeamMember {
+  id           String   @id @default(uuid())
+  name         String
+  role         String
+  focus        String
+  description  String   @db.Text
+  avatarUrl    String?
+  displayOrder Int      @default(0)
+  isActive     Boolean  @default(true)
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([isActive, displayOrder])
+}
+
+
 
