@@ -16,6 +16,7 @@ import { UsersModule } from "./users/users.module";
 import { PaymentsModule } from "./payments/payments.module";
 import { ContactModule } from "./contact/contact.module";
 import { ProgressModule } from "./progress/progress.module";
+import { ProfileModule } from "./profile/profile.module";
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { ProgressModule } from "./progress/progress.module";
     PaymentsModule,
     ContactModule,
     ProgressModule,
+    ProfileModule,
     JwtModule.register({
       secret: process.env.JWT_ACCESS_SECRET,
       signOptions: { expiresIn: process.env.JWT_ACCESS_EXPIRES_IN || "15m" },

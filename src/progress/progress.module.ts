@@ -7,5 +7,6 @@ import { ProgressService } from "./progress.service";
   imports: [DatabaseModule],
   controllers: [ProgressController],
   providers: [ProgressService],
+  exports: [ProgressService],
 })
 export class ProgressModule {}
