@@ -4,19 +4,24 @@ import * as bcrypt from "bcrypt";
 import { SafeUser, safeUserSelect } from "prisma/safe-user.select";
 import { DatabaseService } from "src/database/database.service";
 import { CreateUserDto } from "./dto/create-user.dto";
+import { UpdateUserDto } from "./dto/update-user.dto";
 
 @Injectable()
 export class UsersService {
   constructor(private readonly databaseService: DatabaseService) {}
 
-  async create(createUserDto: CreateUserDto) {
+  async create(createUserDto: CreateUserDto): Promise<SafeUser> {
     const hashedPassword = await bcrypt.hash(createUserDto.password, 10);
 
     return this.databaseService.user.create({
       data: {
-        ...createUserDto,
+        email: createUserDto.email,
         password: hashedPassword,
+        fullName: createUserDto.fullName.trim(),
+        firstName: createUserDto.firstName,
+        lastName: createUserDto.lastName,
       },
+      select: safeUserSelect,
     });
   }
 
@@ -44,10 +49,41 @@ export class UsersService {
     });
   }
 
-  update(id: string, updateUserDto: Prisma.UserUpdateInput) {
+  async update(id: string, updateUserDto: UpdateUserDto): Promise<SafeUser> {
+    const data: Prisma.UserUpdateInput = {};
+
+    if (updateUserDto.email !== undefined) {
+      data.email = updateUserDto.email;
+    }
+
+    if (updateUserDto.password !== undefined) {
+      data.password = await bcrypt.hash(updateUserDto.password, 10);
+    }
+
+    if (updateUserDto.role !== undefined) {
+      data.role = updateUserDto.role;
+    }
+
+    if (updateUserDto.picture !== undefined) {
+      data.picture = updateUserDto.picture;
+    }
+
+    if (updateUserDto.fullName !== undefined) {
+      data.fullName = updateUserDto.fullName;
+    }
+
+    if (updateUserDto.firstName !== undefined) {
+      data.firstName = updateUserDto.firstName;
+    }
+
+    if (updateUserDto.lastName !== undefined) {
+      data.lastName = updateUserDto.lastName;
+    }
+
     return this.databaseService.user.update({
       where: { id },
-      data: updateUserDto,
+      data,
+      select: safeUserSelect,
     });
   }
 
@@ -72,7 +108,6 @@ export class UsersService {
 
     if (!user) {
       // Create new user with Google profile data
-      // For now, use the name field as a fallback since firstName/lastName might not exist yet
       const fullName = `${firstName} ${lastName}`.trim();
 
       user = await this.databaseService.user.create({
