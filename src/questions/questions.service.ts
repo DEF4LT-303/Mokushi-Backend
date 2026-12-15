@@ -9,7 +9,8 @@ export class QuestionsService {
   constructor(private readonly databaseService: DatabaseService) {}
 
   create(createQuestionDto: CreateQuestionDto) {
-    return this.databaseService.question.create({ data: createQuestionDto });
+    const { lessonId: _, ...data } = createQuestionDto;
+    return this.databaseService.question.create({ data });
   }
 
   async findMany(params: {
@@ -73,9 +74,10 @@ export class QuestionsService {
     if (!existing) {
       throw new NotFoundException(`Question with id '${id}' not found`);
     }
+    const { lessonId: _, ...data } = updateQuestionDto;
     return this.databaseService.question.update({
       where: { id },
-      data: updateQuestionDto,
+      data,
     });
   }
 
