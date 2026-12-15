@@ -44,7 +44,18 @@ const questionFields = {
   correctAnswer: z.string().min(1),
   explanation: z.string().optional(),
   questionType,
-  moduleId: z.string().uuid().describe("ID of the module (see list_modules)"),
+  moduleId: z
+    .string()
+    .uuid()
+    .optional()
+    .describe("ID of the module (see list_modules); required if lessonId is omitted"),
+  lessonId: z
+    .string()
+    .uuid()
+    .optional()
+    .describe(
+      "ID of the lesson; if moduleId is omitted, resolves to the lesson's module",
+    ),
 };
 const questionShape = z.object(questionFields);
 
@@ -105,6 +116,25 @@ function assertAnswerInOptions(options: string[], correctAnswer: string) {
   if (!options.includes(correctAnswer)) {
     throw new Error("correctAnswer must exactly match one of the options");
   }
+}
+
+async function resolveModuleId(
+  db: DatabaseService,
+  moduleId?: string,
+  lessonId?: string,
+): Promise<string> {
+  if (moduleId) return moduleId;
+  if (lessonId) {
+    const lesson = await db.lesson.findUnique({
+      where: { id: lessonId },
+      select: { moduleId: true },
+    });
+    if (!lesson) {
+      throw new Error(`Lesson with id '${lessonId}' not found`);
+    }
+    return lesson.moduleId;
+  }
+  throw new Error("Either moduleId or lessonId must be provided");
 }
 
 export function registerTools(server: McpServer, ctx: McpContext) {
@@ -208,10 +238,15 @@ export function registerTools(server: McpServer, ctx: McpContext) {
 
   tool(
     "list_questions",
-    "List questions, optionally filtered by module or type.",
+    "List questions, optionally filtered by module, lesson or type.",
     "questions:read",
     {
       moduleId: z.string().uuid().optional(),
+      lessonId: z
+        .string()
+        .uuid()
+        .optional()
+        .describe("Optional lesson ID; resolves to the lesson's module"),
       questionType: questionType.optional(),
       skip: z.number().int().min(0).optional(),
       take: z.number().int().min(1).max(MAX_PAGE).optional(),
@@ -219,6 +254,7 @@ export function registerTools(server: McpServer, ctx: McpContext) {
     async (a) => ({
       result: await ctx.questions.findMany({
         moduleId: a.moduleId,
+        lessonId: a.lessonId,
         questionType: a.questionType,
         skip: a.skip,
         take: a.take ?? 25,
@@ -252,16 +288,20 @@ export function registerTools(server: McpServer, ctx: McpContext) {
 
   tool(
     "create_question",
-    "Create one multiple-choice question in a module. It goes live immediately.",
+    "Create one multiple-choice question in a module or lesson. It goes live immediately.",
     "questions:write",
     questionFields,
     async (a) => {
       assertAnswerInOptions(a.options, a.correctAnswer);
-      const dto = await validateDto(CreateQuestionDto, a);
+      const moduleId = await resolveModuleId(ctx.db, a.moduleId, a.lessonId);
+      const dto = await validateDto(CreateQuestionDto, { ...a, moduleId });
       const created = await ctx.questions.create(dto);
       return {
         result: { id: created.id },
-        audit: { targetId: created.id, details: { moduleId: a.moduleId } },
+        audit: {
+          targetId: created.id,
+          details: { moduleId, ...(a.lessonId ? { lessonId: a.lessonId } : {}) },
+        },
       };
     },
   );
@@ -278,7 +318,8 @@ export function registerTools(server: McpServer, ctx: McpContext) {
       for (const [index, q] of a.questions.entries()) {
         try {
           assertAnswerInOptions(q.options, q.correctAnswer);
-          const dto = await validateDto(CreateQuestionDto, q);
+          const moduleId = await resolveModuleId(ctx.db, q.moduleId, q.lessonId);
+          const dto = await validateDto(CreateQuestionDto, { ...q, moduleId });
           const row = await ctx.questions.create(dto);
           created.push({ index, id: row.id });
         } catch (err) {
@@ -332,7 +373,8 @@ export function registerTools(server: McpServer, ctx: McpContext) {
       correctAnswer: questionFields.correctAnswer.optional(),
       explanation: questionFields.explanation,
       questionType: questionType.optional(),
-      moduleId: questionFields.moduleId.optional(),
+      moduleId: questionFields.moduleId,
+      lessonId: questionFields.lessonId,
     },
     async ({ id, ...changes }) => {
       if (changes.options || changes.correctAnswer) {
@@ -341,7 +383,14 @@ export function registerTools(server: McpServer, ctx: McpContext) {
           changes.options ?? ((existing.options as string[] | null) ?? []);
         assertAnswerInOptions(options, changes.correctAnswer ?? existing.correctAnswer);
       }
-      const dto = await validateDto(UpdateQuestionDto, changes);
+      let moduleId = changes.moduleId;
+      if (!moduleId && changes.lessonId) {
+        moduleId = await resolveModuleId(ctx.db, undefined, changes.lessonId);
+      }
+      const dto = await validateDto(UpdateQuestionDto, {
+        ...changes,
+        ...(moduleId ? { moduleId } : {}),
+      });
       const updated = await ctx.questions.update(id, dto);
       return {
         result: { id: updated.id },
