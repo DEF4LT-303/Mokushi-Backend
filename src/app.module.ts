@@ -18,6 +18,8 @@ import { ContactModule } from "./contact/contact.module";
 import { ProgressModule } from "./progress/progress.module";
 import { ProfileModule } from "./profile/profile.module";
 import { TeamModule } from "./team/team.module";
+import { ApiKeysModule } from "./api-keys/api-keys.module";
+import { McpModule } from "./mcp/mcp.module";
 
 @Module({
   imports: [
@@ -35,6 +37,8 @@ import { TeamModule } from "./team/team.module";
     ProgressModule,
     ProfileModule,
     TeamModule,
+    ApiKeysModule,
+    McpModule,
     JwtModule.register({
       secret: process.env.JWT_ACCESS_SECRET,
       signOptions: { expiresIn: process.env.JWT_ACCESS_EXPIRES_IN || "15m" },

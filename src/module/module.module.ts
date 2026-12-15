@@ -8,5 +8,6 @@ import { ModuleService } from "./module.service";
   imports: [DatabaseModule, UserAttemptsModule],
   controllers: [ModuleController],
   providers: [ModuleService],
+  exports: [ModuleService],
 })
 export class ModuleModule {}

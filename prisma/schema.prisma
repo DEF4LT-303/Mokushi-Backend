@@ -45,6 +45,23 @@ model User {
   submittedTickets      SupportTicket[]
   assignedTickets       SupportTicket[]        @relation("AssignedTickets")
   ticketResponses       TicketResponse[]
+  apiKeys               ApiKey[]
+}
+
+model ApiKey {
+  id         String    @id @default(uuid())
+  name       String
+  prefix     String
+  keyHash    String    @unique
+  scopes     Json
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId     String
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
 }
 
 model RefreshToken {
