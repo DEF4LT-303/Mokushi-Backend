@@ -25,7 +25,7 @@ export class ProfileController {
   @Get()
   @ApiOperation({
     summary:
-      "Everything the profile page shows: user, stats, progress bars, recent attempts, hard words and rapid-fire lesson map",
+      "Everything the profile page shows: user, stats, progress bars, recent attempts and recent hard words",
   })
   @ApiQuery({ name: "jlptLevel", required: false, enum: ["N5", "N4"] })
   @ApiUnauthorizedResponse({ description: "Unauthorized" })

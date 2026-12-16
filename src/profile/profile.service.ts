@@ -5,7 +5,7 @@ import { LeaderboardService } from "src/leaderboard/leaderboard.service";
 import { ProgressService } from "src/progress/progress.service";
 
 const RECENT_ATTEMPTS = 5;
-const HARD_WORDS_PREVIEW = 12;
+const RECENT_HARD_WORDS = 12;
 
 const round = (n: number, p = 1) => Number(n.toFixed(p));
 
@@ -24,7 +24,12 @@ export class ProfileService {
   ) {}
 
   async getProfile(userId: string, level: JlptLevel = JlptLevel.N5) {
-    const [user, overview, quizAgg, recent, hardMarks, lessons, lessonStats, board] =
+    const hardWordWhere = {
+      userId,
+      rapidFireWord: { rapidFireLesson: { jlptLevel: level } },
+    };
+
+    const [user, overview, quizAgg, recent, hardWordTotal, recentHardWords, board] =
       await Promise.all([
         this.db.user.findUnique({
           where: { id: userId },
@@ -75,10 +80,13 @@ export class ProfileService {
             },
           },
         }),
+        this.db.hardWord.count({ where: hardWordWhere }),
         this.db.hardWord.findMany({
-          where: { userId, rapidFireWord: { rapidFireLesson: { jlptLevel: level } } },
+          where: hardWordWhere,
           orderBy: { createdAt: "desc" },
+          take: RECENT_HARD_WORDS,
           select: {
+            createdAt: true,
             rapidFireWord: {
               select: {
                 id: true,
@@ -86,50 +94,17 @@ export class ProfileService {
                 reading: true,
                 romaji: true,
                 meaning: true,
-                rapidFireLessonId: true,
+                rapidFireLesson: {
+                  select: { id: true, lessonNumber: true, title: true },
+                },
               },
             },
           },
-        }),
-        this.db.rapidFireLesson.findMany({
-          where: { jlptLevel: level },
-          orderBy: { lessonNumber: "asc" },
-          select: { id: true, lessonNumber: true, title: true, isPremium: true },
-        }),
-        this.db.rapidFireLessonStat.findMany({
-          where: { userId, rapidFireLesson: { jlptLevel: level } },
-          select: { rapidFireLessonId: true, totalAnswers: true },
         }),
         this.leaderboard.getGlobalLeaderboard(userId).catch(() => null),
       ]);
 
     if (!user) throw new NotFoundException("User not found");
-
-    // ---- lesson map -------------------------------------------------
-    const practiced = new Set(
-      lessonStats.filter((s) => s.totalAnswers > 0).map((s) => s.rapidFireLessonId),
-    );
-    const hardPerLesson = new Map<string, number>();
-    for (const h of hardMarks) {
-      const id = h.rapidFireWord.rapidFireLessonId;
-      hardPerLesson.set(id, (hardPerLesson.get(id) ?? 0) + 1);
-    }
-    const lessonMap = lessons.map((l) => {
-      const hard = hardPerLesson.get(l.id) ?? 0;
-      const isPracticed = practiced.has(l.id);
-      return {
-        lessonId: l.id,
-        lessonNumber: l.lessonNumber,
-        title: l.title,
-        isPremium: l.isPremium,
-        hardWordCount: hard,
-        state: !isPracticed
-          ? "NOT_STARTED"
-          : hard > 0
-            ? "HAS_HARD_WORDS"
-            : "PRACTICED",
-      };
-    });
 
     // ---- recent attempts -------------------------------------------
     const recentAttempts = recent.map((a) => {
@@ -188,10 +163,22 @@ export class ProfileService {
       },
       recentAttempts,
       hardWords: {
-        total: hardMarks.length,
-        items: hardMarks.slice(0, HARD_WORDS_PREVIEW).map((h) => h.rapidFireWord),
+        total: hardWordTotal,
+        /** Most recently marked first. */
+        recent: recentHardWords.map((h) => ({
+          id: h.rapidFireWord.id,
+          word: h.rapidFireWord.word,
+          reading: h.rapidFireWord.reading,
+          romaji: h.rapidFireWord.romaji,
+          meaning: h.rapidFireWord.meaning,
+          lesson: {
+            id: h.rapidFireWord.rapidFireLesson.id,
+            lessonNumber: h.rapidFireWord.rapidFireLesson.lessonNumber,
+            title: h.rapidFireWord.rapidFireLesson.title,
+          },
+          markedAt: h.createdAt,
+        })),
       },
-      lessonMap,
     };
   }
 }

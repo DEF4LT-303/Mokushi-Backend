@@ -20,6 +20,7 @@ import { ProfileModule } from "./profile/profile.module";
 import { TeamModule } from "./team/team.module";
 import { ApiKeysModule } from "./api-keys/api-keys.module";
 import { McpModule } from "./mcp/mcp.module";
+import { VersionModule } from "./version/version.module";
 
 @Module({
   imports: [
@@ -39,6 +40,7 @@ import { McpModule } from "./mcp/mcp.module";
     TeamModule,
     ApiKeysModule,
     McpModule,
+    VersionModule,
     JwtModule.register({
       secret: process.env.JWT_ACCESS_SECRET,
       signOptions: { expiresIn: process.env.JWT_ACCESS_EXPIRES_IN || "15m" },
