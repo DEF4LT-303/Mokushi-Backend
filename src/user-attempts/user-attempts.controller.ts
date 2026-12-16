@@ -88,7 +88,7 @@ export class UserAttemptsController {
   @UseGuards(JwtGuard)
   @ApiOperation({
     summary:
-      "Get quiz history for current user with pagination, category, and status filtering",
+      "Get quiz history for current user with pagination, JLPT level, category, and status filtering",
   })
   @ApiQuery({
     name: "limit",
@@ -103,6 +103,12 @@ export class UserAttemptsController {
     type: Number,
     description: "Number of records to skip for pagination",
     example: 0,
+  })
+  @ApiQuery({
+    name: "jlptLevel",
+    required: false,
+    enum: ["N5", "N4"],
+    description: "Filter by JLPT level (N5 or N4)",
   })
   @ApiQuery({
     name: "categoryType",
@@ -129,6 +135,7 @@ export class UserAttemptsController {
     @Query("skip") skip?: string,
     @Query("categoryType") categoryType?: string,
     @Query("status") status?: string,
+    @Query("jlptLevel") jlptLevel?: string,
   ) {
     const userId = user?.id || user?.userId || user?.sub;
     const limitNum = limit
@@ -142,6 +149,7 @@ export class UserAttemptsController {
       offsetNum,
       categoryType,
       statusEnum,
+      jlptLevel,
     );
   }
 

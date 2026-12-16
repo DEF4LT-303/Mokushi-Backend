@@ -1,4 +1,8 @@
-import { Injectable } from "@nestjs/common";
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import * as bcrypt from "bcrypt";
 import { SafeUser } from "prisma/safe-user.select";
@@ -102,6 +106,49 @@ export class AuthService {
     });
 
     // Issue new tokens
+    return this.generateTokensAndSave(userId);
+  }
+
+  /**
+   * Changes a user's password after verifying the current one.
+   * Revokes every existing refresh token (all other sessions) and issues a
+   * fresh token pair so the current session stays signed in.
+   */
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+  ) {
+    const user = await this.databaseService.user.findUnique({
+      where: { id: userId },
+      select: { id: true, password: true },
+    });
+    if (!user) {
+      throw new NotFoundException("User not found");
+    }
+    if (!user.password) {
+      throw new BadRequestException(
+        "This account signs in with Google and has no password to change.",
+      );
+    }
+
+    const matches = await bcrypt.compare(currentPassword, user.password);
+    if (!matches) {
+      throw new BadRequestException("Current password is incorrect");
+    }
+    if (await bcrypt.compare(newPassword, user.password)) {
+      throw new BadRequestException(
+        "New password must be different from the current password",
+      );
+    }
+
+    const hashed = await bcrypt.hash(newPassword, 10);
+    await this.databaseService.user.update({
+      where: { id: userId },
+      data: { password: hashed },
+    });
+
+    await this.revokeAllTokens(userId);
     return this.generateTokensAndSave(userId);
   }
 

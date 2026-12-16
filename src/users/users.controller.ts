@@ -32,7 +32,7 @@ import { UpdateUserDto } from "./dto/update-user.dto";
 import { UsersService } from "./users.service";
 
 @ApiTags("Users")
-@Controller("users")
+@Controller(["users", "user"])
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
@@ -70,7 +70,7 @@ export class UsersController {
 
   @Patch(":id")
   @UseGuards(AuthGuard("jwt"))
-  @ApiOperation({ summary: "Update user by ID" })
+  @ApiOperation({ summary: "Update user by ID or 'me'" })
   @ApiBearerAuth()
   @ApiOkResponse({ description: "User updated successfully" })
   @ApiBody({ type: UpdateUserDto })
@@ -82,17 +82,31 @@ export class UsersController {
     @Body(ValidationPipe) updateUserDto: UpdateUserDto,
     @CurrentUser() currentUser: SafeUser,
   ) {
+    const currentUserId =
+      currentUser?.id ||
+      (currentUser as any)?.userId ||
+      (currentUser as any)?.sub;
+    const targetId = id === "me" ? currentUserId : id;
+
     // Check if current user is the owner or an admin
-    if (currentUser.id !== id && !isAdmin(currentUser.role)) {
+    if (currentUserId !== targetId && !isAdmin(currentUser.role)) {
       throw new HttpException("Forbidden", HttpStatus.FORBIDDEN);
     }
 
-    const user = await this.usersService.findById(id);
+    // Role elevation prevention: only admins can change role
+    if (updateUserDto.role && !isAdmin(currentUser.role)) {
+      throw new HttpException(
+        "Only administrators can update roles",
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    const user = await this.usersService.findById(targetId);
     if (!user) {
       throw new HttpException("User not found", HttpStatus.NOT_FOUND);
     }
     try {
-      return await this.usersService.update(id, updateUserDto);
+      return await this.usersService.update(targetId, updateUserDto);
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError) {
         if (error.code === "P2002") {
@@ -105,22 +119,28 @@ export class UsersController {
 
   @Delete(":id")
   @UseGuards(AuthGuard("jwt"))
-  @ApiOperation({ summary: "Delete user by ID" })
+  @ApiOperation({ summary: "Delete user by ID or 'me'" })
   @ApiBearerAuth()
   @ApiOkResponse({ description: "User deleted successfully" })
   @ApiUnauthorizedResponse({ description: "Unauthorized" })
   @ApiForbiddenResponse({ description: "Forbidden" })
   @ApiNotFoundResponse({ description: "User not found" })
   async remove(@Param("id") id: string, @CurrentUser() currentUser: SafeUser) {
+    const currentUserId =
+      currentUser?.id ||
+      (currentUser as any)?.userId ||
+      (currentUser as any)?.sub;
+    const targetId = id === "me" ? currentUserId : id;
+
     // Check if current user is the owner or an admin
-    if (currentUser.id !== id && !isAdmin(currentUser.role)) {
+    if (currentUserId !== targetId && !isAdmin(currentUser.role)) {
       throw new HttpException("Forbidden", HttpStatus.FORBIDDEN);
     }
 
-    const user = await this.usersService.findById(id);
+    const user = await this.usersService.findById(targetId);
     if (!user) {
       throw new HttpException("User not found", HttpStatus.NOT_FOUND);
     }
-    return this.usersService.remove(id);
+    return this.usersService.remove(targetId);
   }
 }

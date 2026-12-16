@@ -14,6 +14,12 @@ import { RapidFireModule } from "./rapid-fire/rapid-fire.module";
 import { UserAttemptsModule } from "./user-attempts/user-attempts.module";
 import { UsersModule } from "./users/users.module";
 import { PaymentsModule } from "./payments/payments.module";
+import { ContactModule } from "./contact/contact.module";
+import { ProgressModule } from "./progress/progress.module";
+import { ProfileModule } from "./profile/profile.module";
+import { TeamModule } from "./team/team.module";
+import { ApiKeysModule } from "./api-keys/api-keys.module";
+import { McpModule } from "./mcp/mcp.module";
 
 @Module({
   imports: [
@@ -27,6 +33,12 @@ import { PaymentsModule } from "./payments/payments.module";
     RapidFireModule,
     UserAttemptsModule,
     PaymentsModule,
+    ContactModule,
+    ProgressModule,
+    ProfileModule,
+    TeamModule,
+    ApiKeysModule,
+    McpModule,
     JwtModule.register({
       secret: process.env.JWT_ACCESS_SECRET,
       signOptions: { expiresIn: process.env.JWT_ACCESS_EXPIRES_IN || "15m" },

@@ -1,0 +1,92 @@
+[
+  {
+    "slug": "n5-hiragana-reading",
+    "name": "Hiragana Reading Practice",
+    "description": "Basic hiragana reading exercises for JLPT N5 level",
+    "jlptLevel": "N5",
+    "categoryType": "VOCABULARY",
+    "learningObjectives": [
+      "Master basic hiragana characters",
+      "Read simple hiragana words",
+      "Understand hiragana pronunciation"
+    ],
+    "motivationalQuote": "Every expert was once a beginner. Start your journey with hiragana!",
+    "instructions": [
+      "Read each hiragana character carefully",
+      "Practice pronunciation",
+      "Complete the exercises"
+    ]
+  },
+  {
+    "slug": "n5-katakana-reading",
+    "name": "Katakana Reading Practice",
+    "description": "Basic katakana reading exercises for JLPT N5 level",
+    "jlptLevel": "N5",
+    "categoryType": "VOCABULARY",
+    "learningObjectives": [
+      "Master basic katakana characters",
+      "Read simple katakana words",
+      "Understand katakana pronunciation"
+    ],
+    "motivationalQuote": "Katakana opens the door to foreign words in Japanese!",
+    "instructions": [
+      "Read each katakana character carefully",
+      "Practice pronunciation",
+      "Complete the exercises"
+    ]
+  },
+  {
+    "slug": "n5-basic-vocabulary",
+    "name": "Basic Vocabulary",
+    "description": "Essential vocabulary words for JLPT N5 level",
+    "jlptLevel": "N5",
+    "categoryType": "VOCABULARY",
+    "learningObjectives": [
+      "Learn essential N5 vocabulary",
+      "Understand word meanings",
+      "Practice word usage"
+    ],
+    "motivationalQuote": "Vocabulary is the foundation of language learning!",
+    "instructions": [
+      "Study each vocabulary word",
+      "Learn the meaning and usage",
+      "Complete practice questions"
+    ]
+  },
+  {
+    "slug": "n5-listening-basics",
+    "name": "Basic Listening Comprehension",
+    "description": "Simple listening exercises for JLPT N5 level",
+    "jlptLevel": "N5",
+    "categoryType": "LISTENING",
+    "learningObjectives": [
+      "Improve listening comprehension",
+      "Recognize basic Japanese sounds",
+      "Understand simple conversations"
+    ],
+    "motivationalQuote": "Listening is the key to real communication!",
+    "instructions": [
+      "Listen to the audio carefully",
+      "Answer comprehension questions",
+      "Review your answers"
+    ]
+  },
+  {
+    "slug": "n5-basic-kanji",
+    "name": "Basic Kanji Practice",
+    "description": "Essential kanji characters for JLPT N5 level",
+    "jlptLevel": "N5",
+    "categoryType": "VOCABULARY",
+    "learningObjectives": [
+      "Learn basic kanji characters",
+      "Understand kanji readings",
+      "Practice kanji recognition"
+    ],
+    "motivationalQuote": "Kanji is the heart of written Japanese!",
+    "instructions": [
+      "Study each kanji character",
+      "Learn both on-yomi and kun-yomi readings",
+      "Complete practice questions"
+    ]
+  }
+]

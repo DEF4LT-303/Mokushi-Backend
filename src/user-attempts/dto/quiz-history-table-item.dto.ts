@@ -1,9 +1,15 @@
 import { ApiProperty } from "@nestjs/swagger";
-import { UserAttemptStatus } from "@prisma/client";
+import { JlptLevel, UserAttemptStatus } from "@prisma/client";
 
 export class QuizHistoryTableItemDto {
   @ApiProperty({ description: "User attempt ID" })
   id!: string;
+
+  @ApiProperty({
+    description: "JLPT level of the quiz",
+    enum: ["N5", "N4"],
+  })
+  jlptLevel!: JlptLevel;
 
   @ApiProperty({
     description: "Quiz category (GRAMMAR, VOCABULARY, LISTENING)",

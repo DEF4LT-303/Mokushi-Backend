@@ -10,12 +10,28 @@ import {
 
 export class UpdateUserDto {
   @ApiPropertyOptional({
-    description: "User name",
+    description: "User full name",
     example: "John Doe",
   })
   @IsOptional()
   @IsString()
-  name?: string;
+  fullName?: string;
+
+  @ApiPropertyOptional({
+    description: "User first name (optional)",
+    example: "John",
+  })
+  @IsOptional()
+  @IsString()
+  firstName?: string;
+
+  @ApiPropertyOptional({
+    description: "User last name (optional)",
+    example: "Doe",
+  })
+  @IsOptional()
+  @IsString()
+  lastName?: string;
 
   @ApiPropertyOptional({
     description: "User email address",
@@ -33,6 +49,14 @@ export class UpdateUserDto {
   @IsString()
   @MinLength(6)
   password?: string;
+
+  @ApiPropertyOptional({
+    description: "User profile picture URL",
+    example: "https://example.com/avatar.png",
+  })
+  @IsOptional()
+  @IsString()
+  picture?: string;
 
   @ApiPropertyOptional({
     description: "User role",

@@ -30,6 +30,8 @@ import {
 import { CreateUserDto } from "src/users/dto/create-user.dto";
 import { UsersService } from "src/users/users.service";
 import { AuthService } from "./auth.service";
+import { ChangePasswordDto } from "./dto/change-password.dto";
+import { JwtGuard } from "./guards/jwt.guard";
 import { LocalGuard } from "./guards/local.guard";
 
 @ApiTags("Auth")
@@ -227,6 +229,40 @@ export class AuthController {
         "http://localhost:3000/error";
       res.redirect(errorRedirectUrl);
     }
+  }
+
+  @Post("change-password")
+  @UseGuards(JwtGuard)
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      "Change the current user's password. Signs out all other sessions and keeps this one active.",
+  })
+  @ApiBearerAuth()
+  @ApiBody({ type: ChangePasswordDto })
+  @ApiResponse({ status: 200, description: "Password changed" })
+  @ApiResponse({
+    status: 400,
+    description:
+      "Wrong current password, same password, validation error, or Google-only account",
+  })
+  @ApiResponse({ status: 401, description: "Unauthorized" })
+  async changePassword(
+    @Req() req: any,
+    @Body(ValidationPipe) dto: ChangePasswordDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const userId = req.user?.id || req.user?.userId || req.user?.sub;
+    const result = await this.authService.changePassword(
+      userId,
+      dto.currentPassword,
+      dto.newPassword,
+    );
+
+    const isProduction = process.env.NODE_ENV === "production";
+    setAuthCookies(res, result.accessToken, result.refreshToken, isProduction);
+
+    return { message: "Password changed successfully" };
   }
 
   @Get("me")

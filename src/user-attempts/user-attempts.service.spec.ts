@@ -233,6 +233,94 @@ describe("UserAttemptsService", () => {
         },
       });
     });
+
+    it("should filter by jlptLevel (case-insensitive) and return jlptLevel in items", async () => {
+      const mockAttempts = [
+        {
+          id: "att-n4",
+          quizId: "quiz-n4",
+          status: "COMPLETED",
+          score: 7,
+          startedAt: new Date("2026-01-01T10:00:00Z"),
+          submittedAt: new Date("2026-01-01T10:05:00Z"),
+          quiz: {
+            jlptLevel: "N4",
+            module: { categoryType: "VOCABULARY" },
+          },
+        },
+      ];
+
+      databaseService.userAttempt.count.mockResolvedValue(1);
+      databaseService.userAttempt.findMany.mockResolvedValue(mockAttempts);
+      databaseService.quizQuestion.groupBy.mockResolvedValue([
+        { quizId: "quiz-n4", _count: { _all: 10 } },
+      ]);
+
+      const result = await service.getQuizHistory(
+        "user-1",
+        10,
+        0,
+        undefined,
+        undefined,
+        "n4",
+      );
+
+      expect(databaseService.userAttempt.count).toHaveBeenCalledWith({
+        where: {
+          userId: "user-1",
+          status: { in: ["COMPLETED", "CANCELLED"] },
+          quiz: {
+            jlptLevel: "N4",
+          },
+        },
+      });
+      expect(result.data[0]).toMatchObject({
+        id: "att-n4",
+        jlptLevel: "N4",
+        category: "VOCABULARY",
+      });
+    });
+
+    it("should combine jlptLevel and categoryType filters", async () => {
+      databaseService.userAttempt.count.mockResolvedValue(0);
+      databaseService.userAttempt.findMany.mockResolvedValue([]);
+      databaseService.quizQuestion.groupBy.mockResolvedValue([]);
+
+      await service.getQuizHistory(
+        "user-1",
+        10,
+        0,
+        "grammar",
+        undefined,
+        "n5",
+      );
+
+      expect(databaseService.userAttempt.count).toHaveBeenCalledWith({
+        where: {
+          userId: "user-1",
+          status: { in: ["COMPLETED", "CANCELLED"] },
+          quiz: {
+            jlptLevel: "N5",
+            module: {
+              categoryType: "GRAMMAR",
+            },
+          },
+        },
+      });
+    });
+
+    it("should throw BadRequestException for an invalid jlptLevel", async () => {
+      await expect(
+        service.getQuizHistory(
+          "user-1",
+          10,
+          0,
+          undefined,
+          undefined,
+          "N3",
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 
   describe("getQuizHistoryDetail", () => {

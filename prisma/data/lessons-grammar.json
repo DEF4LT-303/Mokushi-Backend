@@ -1,0 +1,104 @@
+[
+  {
+    "title": "Lesson 1: は / も",
+    "lessonNumber": 1,
+    "grammarRules": [
+      {
+        "japanese": "は",
+        "romaji": "wa",
+        "englishTitle": "Topic Marker",
+        "description": "Marks the topic (often the subject) of the sentence.",
+        "structurePattern": "[Topic] は [Predicate]",
+        "usageNotes": "Use to mark the topic of the sentence.",
+        "examples": [
+          {
+            "japaneseSentence": "わたしは がくせいです。",
+            "englishTranslation": "As for me, I am a student."
+          },
+          {
+            "japaneseSentence": "これは ほんです。",
+            "englishTranslation": "As for this, it is a book."
+          }
+        ]
+      },
+      {
+        "japanese": "も",
+        "romaji": "mo",
+        "englishTitle": "Also / Too",
+        "description": "Replaces は, が, or を to mean “also.”",
+        "structurePattern": "[Subject] も [Predicate]",
+        "usageNotes": "Use to express that something is also true or also happens.",
+        "examples": [
+          {
+            "japaneseSentence": "わたしも がくせいです。",
+            "englishTranslation": "I am also a student."
+          },
+          {
+            "japaneseSentence": "にほんごも べんきょうします。",
+            "englishTranslation": "I also study Japanese."
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Lesson 2: の / Demonstratives",
+    "lessonNumber": 2,
+    "grammarRules": [
+      {
+        "japanese": "の",
+        "romaji": "no",
+        "englishTitle": "Possession / Description",
+        "description": "Indicates possession or describes one noun by another.",
+        "structurePattern": "[Noun] の [Noun]",
+        "usageNotes": "Use to show possession, ownership, or descriptive relationships.",
+        "examples": [
+          {
+            "japaneseSentence": "これは わたしの ほんです。",
+            "englishTranslation": "This is my book."
+          },
+          {
+            "japaneseSentence": "にほんの たべものは おいしいです。",
+            "englishTranslation": "Japanese food is delicious."
+          }
+        ]
+      },
+      {
+        "japanese": "この・その・あの",
+        "romaji": "kono / sono / ano",
+        "englishTitle": "This / That / That over there + Noun",
+        "description": "Points to objects relative to the speaker or listener.",
+        "structurePattern": "この／その／あの + Noun",
+        "usageNotes": "Use この for near the speaker, その for near the listener, and あの for farther away.",
+        "examples": [
+          {
+            "japaneseSentence": "このほんは わたしのです。",
+            "englishTranslation": "This book is mine."
+          },
+          {
+            "japaneseSentence": "あのくるまは ふるいです。",
+            "englishTranslation": "That car over there is old."
+          }
+        ]
+      },
+      {
+        "japanese": "これ・それ・あれ",
+        "romaji": "kore / sore / are",
+        "englishTitle": "This / That / That over there",
+        "description": "Used alone to refer to objects without a noun.",
+        "structurePattern": "これ／それ／あれ + は + Noun です",
+        "usageNotes": "Use これ for near the speaker, それ for near the listener, and あれ for farther away.",
+        "examples": [
+          {
+            "japaneseSentence": "これは ペンです。",
+            "englishTranslation": "This is a pen."
+          },
+          {
+            "japaneseSentence": "それは ほんです。",
+            "englishTranslation": "That is a book."
+          }
+        ]
+      }
+    ]
+  }
+]
