@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { UserAttemptStatus } from "@prisma/client";
+import { CategoryType, JlptLevel, UserAttemptStatus } from "@prisma/client";
 import { DatabaseService } from "src/database/database.service";
 import { LeaderboardService } from "src/leaderboard/leaderboard.service";
 import { CreateUserAnswerDto } from "./dto/create-user-answer.dto";
@@ -323,18 +323,35 @@ export class UserAttemptsService {
     offset?: number,
     categoryType?: string,
     status?: UserAttemptStatus,
+    jlptLevel?: string,
   ) {
     const whereClause: any = {
       userId,
       status: status ? status : { in: ["COMPLETED", "CANCELLED"] },
     };
 
+    const quizWhere: any = {};
+
     if (categoryType) {
-      whereClause.quiz = {
-        module: {
-          categoryType,
-        },
+      const normalizedCategory = categoryType.toUpperCase() as CategoryType;
+      if (!Object.values(CategoryType).includes(normalizedCategory)) {
+        throw new BadRequestException(`Invalid categoryType '${categoryType}'`);
+      }
+      quizWhere.module = {
+        categoryType: normalizedCategory,
       };
+    }
+
+    if (jlptLevel) {
+      const normalizedJlpt = jlptLevel.toUpperCase() as JlptLevel;
+      if (!Object.values(JlptLevel).includes(normalizedJlpt)) {
+        throw new BadRequestException(`Invalid jlptLevel '${jlptLevel}'`);
+      }
+      quizWhere.jlptLevel = normalizedJlpt;
+    }
+
+    if (Object.keys(quizWhere).length > 0) {
+      whereClause.quiz = quizWhere;
     }
 
     const queryOptions: any = {
@@ -343,6 +360,7 @@ export class UserAttemptsService {
         quiz: {
           select: {
             id: true,
+            jlptLevel: true,
             module: {
               select: { categoryType: true },
             },
@@ -385,6 +403,7 @@ export class UserAttemptsService {
 
       return {
         id: attempt.id,
+        jlptLevel: attempt.quiz.jlptLevel,
         category: attempt.quiz.module?.categoryType ?? "UNKNOWN",
         status: attempt.status,
         date:
