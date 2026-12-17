@@ -1,6 +1,8 @@
+import { BadRequestException, NotFoundException } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import { Test, TestingModule } from "@nestjs/testing";
-import { PlanType, Role } from "@prisma/client";
+import { PlanType, Prisma, Role } from "@prisma/client";
+import * as bcrypt from "bcrypt";
 import { SafeUser } from "prisma/safe-user.select";
 import { DatabaseService } from "src/database/database.service";
 import { UsersService } from "src/users/users.service";
@@ -57,6 +59,7 @@ describe("AuthService", () => {
     usersService = {
       findById: jest.fn(),
       findOrCreateGoogleUser: jest.fn(),
+      remove: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -129,6 +132,100 @@ describe("AuthService", () => {
 
       await expect(service.getCurrentUser("missing-id")).rejects.toThrow(
         "User not found",
+      );
+    });
+  });
+
+  describe("deleteAccount", () => {
+    const passwordHash = bcrypt.hashSync("Password123!", 10);
+
+    it("should delete account when correct password is provided for a local user", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        password: passwordHash,
+        provider: "local",
+      });
+      usersService.remove.mockResolvedValue({ id: "user-uuid-123" });
+
+      const result = await service.deleteAccount("user-uuid-123", "Password123!");
+
+      expect(databaseService.user.findUnique).toHaveBeenCalledWith({
+        where: { id: "user-uuid-123" },
+        select: { id: true, password: true, provider: true },
+      });
+      expect(usersService.remove).toHaveBeenCalledWith("user-uuid-123");
+      expect(result).toEqual({ message: "Account deleted successfully" });
+    });
+
+    it("should throw BadRequestException if password is missing for a password-based user", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        password: passwordHash,
+        provider: "local",
+      });
+
+      await expect(service.deleteAccount("user-uuid-123")).rejects.toThrow(
+        new BadRequestException("Password is required to delete your account"),
+      );
+      expect(usersService.remove).not.toHaveBeenCalled();
+    });
+
+    it("should throw BadRequestException if password is incorrect", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        password: passwordHash,
+        provider: "local",
+      });
+
+      await expect(
+        service.deleteAccount("user-uuid-123", "WrongPassword!"),
+      ).rejects.toThrow(new BadRequestException("Incorrect password"));
+      expect(usersService.remove).not.toHaveBeenCalled();
+    });
+
+    it("should allow deleting a Google OAuth user without providing a password", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "google-user-123",
+        password: null,
+        provider: "google",
+      });
+      usersService.remove.mockResolvedValue({ id: "google-user-123" });
+
+      const result = await service.deleteAccount("google-user-123");
+
+      expect(usersService.remove).toHaveBeenCalledWith("google-user-123");
+      expect(result).toEqual({ message: "Account deleted successfully" });
+    });
+
+    it("should throw NotFoundException if target user does not exist", async () => {
+      databaseService.user.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.deleteAccount("non-existent-user", "Password123!"),
+      ).rejects.toThrow(new NotFoundException("User not found"));
+    });
+
+    it("should throw BadRequestException with explanation if foreign key constraint fails", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        password: passwordHash,
+        provider: "local",
+      });
+      const p2003Error = new Prisma.PrismaClientKnownRequestError(
+        "Foreign key constraint failed",
+        {
+          code: "P2003",
+          clientVersion: "6.7.0",
+        },
+      );
+      usersService.remove.mockRejectedValue(p2003Error);
+
+      await expect(
+        service.deleteAccount("user-uuid-123", "Password123!"),
+      ).rejects.toThrow(
+        new BadRequestException(
+          "Cannot delete account with existing transaction history. Please contact support.",
+        ),
       );
     });
   });

@@ -40,6 +40,7 @@ describe("AuthController", () => {
       getCurrentUser: jest.fn().mockResolvedValue(mockSafeUser),
       rotateRefreshToken: jest.fn(),
       logout: jest.fn(),
+      deleteAccount: jest.fn(),
     };
 
     usersService = {
@@ -120,6 +121,34 @@ describe("AuthController", () => {
 
       expect(response).toEqual(mockSafeUser);
       expect(response.purchases).toEqual(mockSafeUser.purchases);
+    });
+  });
+
+  describe("deleteAccount", () => {
+    it("should call authService.deleteAccount, clear cookies, and return result", async () => {
+      authService.deleteAccount.mockResolvedValueOnce({
+        message: "Account deleted successfully",
+      });
+
+      const mockReq = { user: { id: "user-123" } } as any;
+      const mockRes = { clearCookie: jest.fn() } as any;
+      const dto = { password: "Password123!" };
+
+      const response = await controller.deleteAccount(mockReq, dto, mockRes);
+
+      expect(authService.deleteAccount).toHaveBeenCalledWith(
+        "user-123",
+        "Password123!",
+      );
+      expect(response).toEqual({ message: "Account deleted successfully" });
+      expect(mockRes.clearCookie).toHaveBeenCalledWith(
+        "access_token",
+        expect.any(Object),
+      );
+      expect(mockRes.clearCookie).toHaveBeenCalledWith(
+        "refresh_token",
+        expect.any(Object),
+      );
     });
   });
 });

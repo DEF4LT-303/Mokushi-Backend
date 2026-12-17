@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
+import { Prisma } from "@prisma/client";
 import * as bcrypt from "bcrypt";
 import { SafeUser } from "prisma/safe-user.select";
 import { hashToken, parseExpiryToDate } from "src/common/utils/jwt.helpers";
@@ -212,6 +213,45 @@ export class AuthService {
       throw new Error(
         error instanceof Error ? error.message : "Failed to retrieve user",
       );
+    }
+  }
+
+  async deleteAccount(userId: string, password?: string) {
+    const user = await this.databaseService.user.findUnique({
+      where: { id: userId },
+      select: { id: true, password: true, provider: true },
+    });
+
+    if (!user) {
+      throw new NotFoundException("User not found");
+    }
+
+    if (user.password) {
+      if (!password) {
+        throw new BadRequestException(
+          "Password is required to delete your account",
+        );
+      }
+
+      const matches = await bcrypt.compare(password, user.password);
+      if (!matches) {
+        throw new BadRequestException("Incorrect password");
+      }
+    }
+
+    try {
+      await this.usersService.remove(userId);
+      return { message: "Account deleted successfully" };
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2003"
+      ) {
+        throw new BadRequestException(
+          "Cannot delete account with existing transaction history. Please contact support.",
+        );
+      }
+      throw error;
     }
   }
 }

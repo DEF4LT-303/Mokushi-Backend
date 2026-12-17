@@ -31,6 +31,7 @@ import { CreateUserDto } from "src/users/dto/create-user.dto";
 import { UsersService } from "src/users/users.service";
 import { AuthService } from "./auth.service";
 import { ChangePasswordDto } from "./dto/change-password.dto";
+import { DeleteAccountDto } from "./dto/delete-account.dto";
 import { JwtGuard } from "./guards/jwt.guard";
 import { LocalGuard } from "./guards/local.guard";
 
@@ -276,5 +277,39 @@ export class AuthController {
   @ApiResponse({ status: 401, description: "Unauthorized" })
   async getCurrentUser(@Req() req: any) {
     return this.authService.getCurrentUser(req.user.id);
+  }
+
+  @Post("delete-account")
+  @UseGuards(JwtGuard)
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      "Delete the current user's account with password confirmation. Revokes all tokens and clears session cookies.",
+  })
+  @ApiBearerAuth()
+  @ApiBody({ type: DeleteAccountDto })
+  @ApiResponse({
+    status: 200,
+    description: "Account deleted successfully and session cookies cleared",
+  })
+  @ApiResponse({
+    status: 400,
+    description:
+      "Password required for password-based accounts, incorrect password, or existing transaction history",
+  })
+  @ApiResponse({ status: 401, description: "Unauthorized" })
+  @ApiResponse({ status: 404, description: "User not found" })
+  async deleteAccount(
+    @Req() req: any,
+    @Body(ValidationPipe) dto: DeleteAccountDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const userId = req.user?.id || req.user?.userId || req.user?.sub;
+    const result = await this.authService.deleteAccount(userId, dto?.password);
+
+    // Clear auth cookies upon successful account deletion
+    clearAuthCookies(res);
+
+    return result;
   }
 }
