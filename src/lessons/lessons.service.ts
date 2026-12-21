@@ -1,21 +1,44 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { DatabaseService } from "../database/database.service";
+import { CacheService } from "../common/services/cache.service";
 import { CreateGrammarRuleDto } from "../module/dto/create-grammar-rule.dto";
 import { CreateLessonDto } from "../module/dto/create-lesson.dto";
 import { UpdateGrammarRuleDto } from "../module/dto/update-grammar-rule.dto";
 import { UpdateLessonDto } from "../module/dto/update-lesson.dto";
+
 @Injectable()
 export class LessonsService {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    @Optional() private readonly cache?: CacheService,
+  ) {}
 
   async getAllLessonsWithRules() {
-    return this.databaseService.lesson.findMany({
+    const cacheKey = "lessons:all";
+    if (this.cache) {
+      const cached = await this.cache.get(cacheKey);
+      if (cached) return cached;
+    }
+
+    const lessons = await this.databaseService.lesson.findMany({
       orderBy: { lessonNumber: "asc" },
       include: { grammarRules: { include: { examples: true } } },
     });
+
+    if (this.cache) {
+      await this.cache.set(cacheKey, lessons, 1800); // 30 mins TTL
+    }
+
+    return lessons;
   }
 
   async getLessonsByModule(moduleId: string) {
+    const cacheKey = `lessons:module:${moduleId}`;
+    if (this.cache) {
+      const cached = await this.cache.get(cacheKey);
+      if (cached) return cached;
+    }
+
     const moduleWithLessons = await this.databaseService.module.findUnique({
       where: { id: moduleId },
       include: {
@@ -30,6 +53,10 @@ export class LessonsService {
       throw new NotFoundException(`Module with id '${moduleId}' not found`);
     }
 
+    if (this.cache) {
+      await this.cache.set(cacheKey, moduleWithLessons.lessons, 1800);
+    }
+
     return moduleWithLessons.lessons;
   }
 
@@ -42,16 +69,26 @@ export class LessonsService {
       throw new NotFoundException(`Module with id '${moduleId}' not found`);
     }
 
-    return this.databaseService.lesson.create({
+    const created = await this.databaseService.lesson.create({
       data: {
         ...dto,
         moduleId,
       },
       include: { grammarRules: { include: { examples: true } } },
     });
+
+    await this.cache?.invalidatePattern("lesson");
+    await this.cache?.invalidatePattern("module");
+    return created;
   }
 
   async getLessonById(lessonId: string) {
+    const cacheKey = `lesson:${lessonId}:details`;
+    if (this.cache) {
+      const cached = await this.cache.get(cacheKey);
+      if (cached) return cached;
+    }
+
     const lesson = await this.databaseService.lesson.findUnique({
       where: { id: lessonId },
       include: { grammarRules: { include: { examples: true } } },
@@ -59,6 +96,10 @@ export class LessonsService {
 
     if (!lesson) {
       throw new NotFoundException(`Lesson with id '${lessonId}' not found`);
+    }
+
+    if (this.cache) {
+      await this.cache.set(cacheKey, lesson, 1800);
     }
 
     return lesson;
@@ -73,11 +114,15 @@ export class LessonsService {
       throw new NotFoundException(`Lesson with id '${lessonId}' not found`);
     }
 
-    return this.databaseService.lesson.update({
+    const updated = await this.databaseService.lesson.update({
       where: { id: lessonId },
       data: dto,
       include: { grammarRules: { include: { examples: true } } },
     });
+
+    await this.cache?.invalidatePattern("lesson");
+    await this.cache?.invalidatePattern("module");
+    return updated;
   }
 
   async deleteLesson(lessonId: string) {
@@ -89,10 +134,21 @@ export class LessonsService {
       throw new NotFoundException(`Lesson with id '${lessonId}' not found`);
     }
 
-    return this.databaseService.lesson.delete({ where: { id: lessonId } });
+    const deleted = await this.databaseService.lesson.delete({
+      where: { id: lessonId },
+    });
+    await this.cache?.invalidatePattern("lesson");
+    await this.cache?.invalidatePattern("module");
+    return deleted;
   }
 
   async getRulesByLesson(lessonId: string) {
+    const cacheKey = `rules:lesson:${lessonId}`;
+    if (this.cache) {
+      const cached = await this.cache.get(cacheKey);
+      if (cached) return cached;
+    }
+
     const lessonWithRules = await this.databaseService.lesson.findUnique({
       where: { id: lessonId },
       include: {
@@ -105,6 +161,10 @@ export class LessonsService {
 
     if (!lessonWithRules) {
       throw new NotFoundException(`Lesson with id '${lessonId}' not found`);
+    }
+
+    if (this.cache) {
+      await this.cache.set(cacheKey, lessonWithRules.grammarRules, 1800);
     }
 
     return lessonWithRules.grammarRules;
@@ -121,7 +181,7 @@ export class LessonsService {
 
     const { examples, ...ruleData } = dto;
 
-    return this.databaseService.grammarRule.create({
+    const created = await this.databaseService.grammarRule.create({
       data: {
         ...ruleData,
         lessonId,
@@ -135,9 +195,20 @@ export class LessonsService {
       },
       include: { examples: true },
     });
+
+    await this.cache?.invalidatePattern("rule");
+    await this.cache?.invalidatePattern("lesson");
+    await this.cache?.invalidatePattern("module");
+    return created;
   }
 
   async getRuleById(ruleId: string) {
+    const cacheKey = `rule:${ruleId}:details`;
+    if (this.cache) {
+      const cached = await this.cache.get(cacheKey);
+      if (cached) return cached;
+    }
+
     const rule = await this.databaseService.grammarRule.findUnique({
       where: { id: ruleId },
       include: { examples: true },
@@ -145,6 +216,10 @@ export class LessonsService {
 
     if (!rule) {
       throw new NotFoundException(`Grammar rule with id '${ruleId}' not found`);
+    }
+
+    if (this.cache) {
+      await this.cache.set(cacheKey, rule, 1800);
     }
 
     return rule;
@@ -161,7 +236,7 @@ export class LessonsService {
 
     const { examples, ...ruleData } = dto;
 
-    return this.databaseService.grammarRule.update({
+    const updated = await this.databaseService.grammarRule.update({
       where: { id: ruleId },
       data: {
         ...ruleData,
@@ -175,6 +250,11 @@ export class LessonsService {
       },
       include: { examples: true },
     });
+
+    await this.cache?.invalidatePattern("rule");
+    await this.cache?.invalidatePattern("lesson");
+    await this.cache?.invalidatePattern("module");
+    return updated;
   }
 
   async deleteRule(ruleId: string) {
@@ -186,6 +266,12 @@ export class LessonsService {
       throw new NotFoundException(`Grammar rule with id '${ruleId}' not found`);
     }
 
-    return this.databaseService.grammarRule.delete({ where: { id: ruleId } });
+    const deleted = await this.databaseService.grammarRule.delete({
+      where: { id: ruleId },
+    });
+    await this.cache?.invalidatePattern("rule");
+    await this.cache?.invalidatePattern("lesson");
+    await this.cache?.invalidatePattern("module");
+    return deleted;
   }
 }
