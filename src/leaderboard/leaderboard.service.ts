@@ -3,6 +3,27 @@ import { CacheService } from "src/common/services/cache.service";
 import { DatabaseService } from "src/database/database.service";
 import { LeaderboardGateway } from "./leaderboard.gateway";
 
+interface CoreLeaderboardData {
+  top10: Array<{
+    userId: string;
+    name?: string | null;
+    picture?: string | null;
+    avgScore: number;
+    attempts: number;
+  }>;
+  totalUsers: number;
+  userRanks: Record<
+    string,
+    {
+      rank: number;
+      avgScore: number;
+      attempts: number;
+      name?: string | null;
+      picture?: string | null;
+    }
+  >;
+}
+
 @Injectable()
 export class LeaderboardService {
   private logger = new Logger("LeaderboardService");
@@ -18,13 +39,14 @@ export class LeaderboardService {
   // ============================
   // CORE BUILDER (REUSABLE)
   // ============================
-  private async buildLeaderboard(
-    cacheKey: string,
+  private async getOrBuildCoreLeaderboard(
+    coreCacheKey: string,
     where: any,
-    userId?: string,
-  ) {
-    const cached = await this.cache.get(cacheKey);
-    if (cached) return cached;
+  ): Promise<CoreLeaderboardData> {
+    const cached = await this.cache.get<CoreLeaderboardData>(coreCacheKey);
+    if (cached) {
+      return cached;
+    }
 
     const data = await this.databaseService.userAttempt.groupBy({
       by: ["userId"],
@@ -43,60 +65,99 @@ export class LeaderboardService {
     });
 
     const top = filtered.slice(0, 10);
-    const userIds = top.map((d) => d.userId);
+    const topUserIds = top.map((d) => d.userId);
 
-    if (userId && !userIds.includes(userId)) {
-      userIds.push(userId);
-    }
-
-    const users = await this.databaseService.user.findMany({
-      where: { id: { in: userIds } },
-      select: { id: true, fullName: true, picture: true },
-    });
+    const topUsers =
+      topUserIds.length > 0
+        ? await this.databaseService.user.findMany({
+            where: { id: { in: topUserIds } },
+            select: { id: true, fullName: true, picture: true },
+          })
+        : [];
 
     const formattedTop = top.map((entry) => {
-      const user = users.find((u) => u.id === entry.userId);
+      const user = topUsers.find((u) => u.id === entry.userId);
 
       return {
         userId: entry.userId,
-        name: user?.fullName,
-        picture: user?.picture,
+        name: user?.fullName ?? null,
+        picture: user?.picture ?? null,
         avgScore: parseFloat((entry._avg.normalizedScore ?? 0).toFixed(2)),
         attempts: entry._count.normalizedScore,
       };
     });
 
-    // ============================
-    // CURRENT USER RANK
-    // ============================
-    let currentUserRank: any = null;
+    const userRanks: CoreLeaderboardData["userRanks"] = {};
+    for (let i = 0; i < filtered.length; i++) {
+      const entry = filtered[i];
+      userRanks[entry.userId] = {
+        rank: i + 1,
+        avgScore: parseFloat((entry._avg.normalizedScore ?? 0).toFixed(2)),
+        attempts: entry._count.normalizedScore,
+      };
+    }
 
-    if (userId) {
-      const index = filtered.findIndex((e) => e.userId === userId);
-
-      if (index !== -1) {
-        const entry = filtered[index];
-        const user = users.find((u) => u.id === userId);
-
-        currentUserRank = {
-          userId,
-          name: user?.fullName,
-          picture: user?.picture,
-          avgScore: parseFloat((entry._avg.normalizedScore ?? 0).toFixed(2)),
-          attempts: entry._count.normalizedScore,
-          rank: index + 1,
-        };
+    for (const item of formattedTop) {
+      if (userRanks[item.userId]) {
+        userRanks[item.userId].name = item.name;
+        userRanks[item.userId].picture = item.picture;
       }
     }
 
-    const result = {
+    const coreResult: CoreLeaderboardData = {
       top10: formattedTop,
-      currentUserRank,
       totalUsers: filtered.length,
+      userRanks,
     };
 
-    await this.cache.set(cacheKey, result, 60);
-    return result;
+    await this.cache.set(coreCacheKey, coreResult, 60);
+    return coreResult;
+  }
+
+  private async buildLeaderboard(
+    coreCacheKey: string,
+    where: any,
+    userId?: string,
+  ) {
+    const core = await this.getOrBuildCoreLeaderboard(coreCacheKey, where);
+
+    let currentUserRank: any = null;
+
+    if (userId && core.userRanks[userId]) {
+      const rankInfo = core.userRanks[userId];
+
+      let name = rankInfo.name;
+      let picture = rankInfo.picture;
+
+      // If user is not in top 10, their name/picture wasn't fetched yet
+      if (name === undefined) {
+        const user = await this.databaseService.user.findUnique({
+          where: { id: userId },
+          select: { fullName: true, picture: true },
+        });
+        name = user?.fullName ?? null;
+        picture = user?.picture ?? null;
+
+        // Cache back user details for this user in rankInfo
+        rankInfo.name = name;
+        rankInfo.picture = picture;
+      }
+
+      currentUserRank = {
+        userId,
+        name,
+        picture,
+        avgScore: rankInfo.avgScore,
+        attempts: rankInfo.attempts,
+        rank: rankInfo.rank,
+      };
+    }
+
+    return {
+      top10: core.top10,
+      currentUserRank,
+      totalUsers: core.totalUsers,
+    };
   }
 
   private buildWhereCondition(jlptLevel?: string): any {
@@ -118,8 +179,8 @@ export class LeaderboardService {
   // ============================
   async getGlobalLeaderboard(userId?: string, jlptLevel?: string) {
     const baseWhere = this.buildWhereCondition(jlptLevel);
-    const cacheKey = `leaderboard:global:${jlptLevel || "all"}:${userId || "anon"}`;
-    return this.buildLeaderboard(cacheKey, baseWhere, userId);
+    const coreCacheKey = `leaderboard:global:${jlptLevel || "all"}`;
+    return this.buildLeaderboard(coreCacheKey, baseWhere, userId);
   }
 
   // ============================
@@ -131,8 +192,8 @@ export class LeaderboardService {
       normalizedScore: { not: null },
       quiz: { moduleId },
     };
-    const cacheKey = `leaderboard:module:${moduleId}:${userId || "anon"}`;
-    return this.buildLeaderboard(cacheKey, where, userId);
+    const coreCacheKey = `leaderboard:module:${moduleId}`;
+    return this.buildLeaderboard(coreCacheKey, where, userId);
   }
 
   // ============================
@@ -153,19 +214,14 @@ export class LeaderboardService {
         },
       },
     };
-    const cacheKey = `leaderboard:category:${category}:${jlptLevel || "all"}:${userId || "anon"}`;
-    return this.buildLeaderboard(cacheKey, where, userId);
+    const coreCacheKey = `leaderboard:category:${category}:${jlptLevel || "all"}`;
+    return this.buildLeaderboard(coreCacheKey, where, userId);
   }
 
   // ============================
   // ALL CATEGORIES COMBINED
   // ============================
   async getCategorizedLeaderboard(userId?: string, jlptLevel?: string) {
-    const cacheKey = `leaderboard:categorized:${jlptLevel || "all"}:${userId || "anon"}`;
-
-    const cached = await this.cache.get(cacheKey);
-    if (cached) return cached;
-
     const [globalProgram, grammar, vocabulary, listening] = await Promise.all([
       this.getGlobalLeaderboard(userId, jlptLevel),
       this.getCategoryLeaderboard("GRAMMAR", userId, jlptLevel),
@@ -173,15 +229,12 @@ export class LeaderboardService {
       this.getCategoryLeaderboard("LISTENING", userId, jlptLevel),
     ]);
 
-    const result = {
+    return {
       globalProgram,
       grammar,
       vocabulary,
       listening,
     };
-
-    await this.cache.set(cacheKey, result, 60);
-    return result;
   }
 
   // ============================
@@ -200,11 +253,10 @@ export class LeaderboardService {
     await this.cache.invalidatePattern(`leaderboard:`);
 
     try {
-      const leaderboard = await this.getCategorizedLeaderboard(
-        userId || undefined,
-        jlptLevel,
-      );
+      // Pre-warm the shared core leaderboard cache with 1 single calculation
+      await this.getCategorizedLeaderboard(undefined, jlptLevel);
 
+      // Now broadcast to all connected clients (all sockets read from memory/Redis in O(1))
       this.gateway.broadcastUpdate();
     } catch (error) {
       this.logger.error(`Broadcast error: ${error}`);

@@ -3,6 +3,7 @@ import { APP_GUARD } from "@nestjs/core";
 import { JwtModule } from "@nestjs/jwt";
 import { ScheduleModule } from "@nestjs/schedule";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
+import { AppCacheModule } from "./common/cache/cache.module";
 import { AuthModule } from "./auth/auth.module";
 import { AuthMiddleware } from "./auth/middleware/auth.middleware";
 import { DatabaseModule } from "./database/database.module";
@@ -25,6 +26,7 @@ import { VersionModule } from "./version/version.module";
 @Module({
   imports: [
     ScheduleModule.forRoot(),
+    AppCacheModule,
     DatabaseModule,
     AuthModule,
     UsersModule,

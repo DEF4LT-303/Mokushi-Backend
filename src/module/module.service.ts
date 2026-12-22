@@ -2,9 +2,11 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { CategoryType, JlptLevel, PlanType, Role } from "@prisma/client";
 import { DatabaseService } from "src/database/database.service";
+import { CacheService } from "src/common/services/cache.service";
 import { CreateGrammarRuleDto } from "./dto/create-grammar-rule.dto";
 import { CreateLessonDto } from "./dto/create-lesson.dto";
 import { CreateModuleDto } from "./dto/create-module.dto";
@@ -14,12 +16,15 @@ import { UpdateModuleDto } from "./dto/update-module.dto";
 
 @Injectable()
 export class ModuleService {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    @Optional() private readonly cache?: CacheService,
+  ) {}
 
   async create(createModuleDto: CreateModuleDto) {
     const { quizConfigs, ...moduleData } = createModuleDto;
 
-    return this.databaseService.module.create({
+    const created = await this.databaseService.module.create({
       data: {
         ...moduleData,
         ...(quizConfigs && quizConfigs.length > 0
@@ -35,6 +40,9 @@ export class ModuleService {
         lessons: { include: { grammarRules: true } },
       },
     });
+
+    await this.cache?.invalidatePattern("module");
+    return created;
   }
 
   async findMany(params: {
@@ -46,6 +54,12 @@ export class ModuleService {
     const { jlptLevel, categoryType, skip, take } = params;
     const normalizedJlpt = jlptLevel?.toUpperCase() as JlptLevel;
     const normalizedCategory = categoryType?.toUpperCase() as CategoryType;
+
+    const cacheKey = `module:list:${normalizedJlpt || "all"}:${normalizedCategory || "all"}:${skip ?? 0}:${take ?? "all"}`;
+    if (this.cache) {
+      const cached = await this.cache.get(cacheKey);
+      if (cached) return cached;
+    }
 
     const where = {
       jlptLevel:
@@ -73,13 +87,25 @@ export class ModuleService {
       this.databaseService.module.count({ where }),
     ]);
 
-    return {
+    const result = {
       count,
       data: modules,
     };
+
+    if (this.cache) {
+      await this.cache.set(cacheKey, result, 1800); // 30 minutes TTL
+    }
+
+    return result;
   }
 
   async findOne(id: string) {
+    const cacheKey = `module:${id}:details`;
+    if (this.cache) {
+      const cached = await this.cache.get(cacheKey);
+      if (cached) return cached;
+    }
+
     const module = await this.databaseService.module.findUnique({
       where: { id },
       include: {
@@ -90,6 +116,11 @@ export class ModuleService {
     if (!module) {
       throw new NotFoundException(`Module with id '${id}' not found`);
     }
+
+    if (this.cache) {
+      await this.cache.set(cacheKey, module, 1800); // 30 minutes TTL
+    }
+
     return module;
   }
 
@@ -103,7 +134,7 @@ export class ModuleService {
 
     const { quizConfigs, ...moduleData } = updateModuleDto;
 
-    return this.databaseService.module.update({
+    const updated = await this.databaseService.module.update({
       where: { id },
       data: {
         ...moduleData,
@@ -120,6 +151,9 @@ export class ModuleService {
         lessons: { include: { grammarRules: true } },
       },
     });
+
+    await this.cache?.invalidatePattern("module");
+    return updated;
   }
 
   async remove(id: string) {
@@ -129,7 +163,9 @@ export class ModuleService {
     if (!existing) {
       throw new NotFoundException(`Module with id '${id}' not found`);
     }
-    return this.databaseService.module.delete({ where: { id } });
+    const deleted = await this.databaseService.module.delete({ where: { id } });
+    await this.cache?.invalidatePattern("module");
+    return deleted;
   }
 
   // * Quiz config management
@@ -144,12 +180,14 @@ export class ModuleService {
     moduleId: string,
     config: { name: string; numQuestions: number; durationSec: number },
   ) {
-    return this.databaseService.quizConfig.create({
+    const created = await this.databaseService.quizConfig.create({
       data: {
         ...config,
         moduleId,
       },
     });
+    await this.cache?.invalidatePattern("module");
+    return created;
   }
 
   async updateQuizConfig(
@@ -164,10 +202,12 @@ export class ModuleService {
       throw new NotFoundException(`Quiz config '${configId}' not found`);
     }
 
-    return this.databaseService.quizConfig.update({
+    const updated = await this.databaseService.quizConfig.update({
       where: { id: configId },
       data: dto,
     });
+    await this.cache?.invalidatePattern("module");
+    return updated;
   }
 
   async deleteQuizConfig(configId: string) {
@@ -179,9 +219,11 @@ export class ModuleService {
       throw new NotFoundException(`Quiz config '${configId}' not found`);
     }
 
-    return this.databaseService.quizConfig.delete({
+    const deleted = await this.databaseService.quizConfig.delete({
       where: { id: configId },
     });
+    await this.cache?.invalidatePattern("module");
+    return deleted;
   }
   // * Quiz config management
 

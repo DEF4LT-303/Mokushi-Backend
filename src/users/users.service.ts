@@ -1,14 +1,18 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Optional } from "@nestjs/common";
 import { Prisma, Role } from "@prisma/client";
 import * as bcrypt from "bcrypt";
 import { SafeUser, safeUserSelect } from "prisma/safe-user.select";
 import { DatabaseService } from "src/database/database.service";
+import { CacheService } from "src/common/services/cache.service";
 import { CreateUserDto } from "./dto/create-user.dto";
 import { UpdateUserDto } from "./dto/update-user.dto";
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    @Optional() private readonly cache?: CacheService,
+  ) {}
 
   async create(createUserDto: CreateUserDto): Promise<SafeUser> {
     const hashedPassword = await bcrypt.hash(createUserDto.password, 10);
@@ -80,17 +84,22 @@ export class UsersService {
       data.lastName = updateUserDto.lastName;
     }
 
-    return this.databaseService.user.update({
+    const updated = await this.databaseService.user.update({
       where: { id },
       data,
       select: safeUserSelect,
     });
+
+    await this.cache?.delete(`auth:user:${id}`);
+    return updated;
   }
 
-  remove(id: string) {
-    return this.databaseService.user.delete({
+  async remove(id: string) {
+    const deleted = await this.databaseService.user.delete({
       where: { id },
     });
+    await this.cache?.delete(`auth:user:${id}`);
+    return deleted;
   }
 
   async findOrCreateGoogleUser(googleProfile: {
@@ -128,6 +137,7 @@ export class UsersService {
           where: { id: user.id },
           data: { fullName },
         });
+        await this.cache?.delete(`auth:user:${user.id}`);
       }
     }
 

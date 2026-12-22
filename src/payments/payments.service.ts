@@ -5,6 +5,7 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import {
@@ -15,6 +16,7 @@ import {
   TransactionStatus,
 } from "@prisma/client";
 import { DatabaseService } from "src/database/database.service";
+import { CacheService } from "src/common/services/cache.service";
 import { PLAN_CONFIGS, PlanConfig } from "./constants/plans.constant";
 import { AdminInvalidatePurchaseDto } from "./dto/admin-invalidate-purchase.dto";
 import { AdminValidatePurchaseDto } from "./dto/admin-validate-purchase.dto";
@@ -31,7 +33,10 @@ export class PaymentsService {
   private readonly storeId: string;
   private readonly isLive: boolean;
 
-  constructor(private readonly databaseService: DatabaseService) {
+  constructor(
+    private readonly databaseService: DatabaseService,
+    @Optional() private readonly cache?: CacheService,
+  ) {
     this.storeId = process.env.SSLCOMMERZ_STORE_ID || "testbox";
     const storePassword = process.env.SSLCOMMERZ_STORE_PASSWORD || "qwerty";
     this.isLive = process.env.SSLCOMMERZ_IS_LIVE === "true";
@@ -47,28 +52,44 @@ export class PaymentsService {
   }
 
   async getAvailablePlans(category?: PlanCategory) {
+    const cacheKey = `payment:plans:${category || "all"}`;
+    if (this.cache) {
+      const cached = await this.cache.get(cacheKey);
+      if (cached) return cached;
+    }
+
     const where: any = { isActive: true };
     if (category) {
       where.category = category;
     }
 
-    const plans = await this.databaseService.paymentPlan.findMany({
+    let plans = await this.databaseService.paymentPlan.findMany({
       where,
       orderBy: [{ category: "asc" }, { price: "asc" }],
     });
 
     if (plans.length === 0 && !category) {
       await this.seedDefaultPlans();
-      return this.databaseService.paymentPlan.findMany({
+      plans = await this.databaseService.paymentPlan.findMany({
         where: { isActive: true },
         orderBy: [{ category: "asc" }, { price: "asc" }],
       });
+    }
+
+    if (this.cache) {
+      await this.cache.set(cacheKey, plans, 900); // 15 mins TTL
     }
 
     return plans;
   }
 
   async getPlanByType(planType: PlanType) {
+    const cacheKey = `payment:plan:${planType}`;
+    if (this.cache) {
+      const cached = await this.cache.get(cacheKey);
+      if (cached) return cached;
+    }
+
     let plan = await this.databaseService.paymentPlan.findUnique({
       where: { planType },
     });
@@ -85,6 +106,10 @@ export class PaymentsService {
 
     if (!plan) {
       throw new NotFoundException(`Plan '${planType}' not found`);
+    }
+
+    if (this.cache) {
+      await this.cache.set(cacheKey, plan, 900); // 15 mins TTL
     }
 
     return plan;
@@ -1081,7 +1106,7 @@ export class PaymentsService {
       throw new NotFoundException(`Plan '${planType}' not found`);
     }
 
-    return this.databaseService.paymentPlan.update({
+    const updated = await this.databaseService.paymentPlan.update({
       where: { planType },
       data: {
         ...(dto.title !== undefined && { title: dto.title }),
@@ -1093,6 +1118,9 @@ export class PaymentsService {
         ...(dto.isActive !== undefined && { isActive: dto.isActive }),
       },
     });
+
+    await this.cache?.invalidatePattern("payment:plan");
+    return updated;
   }
 
   async adminInvalidatePurchase(
