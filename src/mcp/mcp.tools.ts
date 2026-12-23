@@ -7,6 +7,7 @@ import { z } from "zod";
 import { ApiKeyScope } from "src/api-keys/api-key-scopes";
 import { DatabaseService } from "src/database/database.service";
 import { CreateModuleDto } from "src/module/dto/create-module.dto";
+import { CreateQuizConfigDto } from "src/module/dto/create-quiz-config.dto";
 import { UpdateModuleDto } from "src/module/dto/update-module.dto";
 import { ModuleService } from "src/module/module.service";
 import { CreateQuestionDto } from "src/questions/dto/create-question.dto";
@@ -48,7 +49,9 @@ const questionFields = {
     .string()
     .uuid()
     .optional()
-    .describe("ID of the module (see list_modules); required if lessonId is omitted"),
+    .describe(
+      "ID of the module (see list_modules); required if lessonId is omitted",
+    ),
   lessonId: z
     .string()
     .uuid()
@@ -88,8 +91,10 @@ const fail = (message: string): ToolResult => ({
 
 function describeError(err: unknown): string {
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
-    if (err.code === "P2002") return "A record with that unique value (e.g. slug) already exists.";
-    if (err.code === "P2003" || err.code === "P2025") return "A referenced record (e.g. moduleId or ruleId) does not exist.";
+    if (err.code === "P2002")
+      return "A record with that unique value (e.g. slug) already exists.";
+    if (err.code === "P2003" || err.code === "P2025")
+      return "A referenced record (e.g. moduleId or ruleId) does not exist.";
   }
   if (err instanceof HttpException) return err.message;
   return err instanceof Error ? err.message : "Unexpected error";
@@ -167,7 +172,10 @@ export function registerTools(server: McpServer, ctx: McpContext) {
                 adminId: ctx.user.id,
                 action: `mcp.${name}`,
                 targetId: audit.targetId,
-                details: { apiKeyId: ctx.apiKey.id, ...(audit.details as object) },
+                details: {
+                  apiKeyId: ctx.apiKey.id,
+                  ...(audit.details as object),
+                },
                 ipAddress: ctx.ip,
               },
             })
@@ -300,7 +308,10 @@ export function registerTools(server: McpServer, ctx: McpContext) {
         result: { id: created.id },
         audit: {
           targetId: created.id,
-          details: { moduleId, ...(a.lessonId ? { lessonId: a.lessonId } : {}) },
+          details: {
+            moduleId,
+            ...(a.lessonId ? { lessonId: a.lessonId } : {}),
+          },
         },
       };
     },
@@ -318,7 +329,11 @@ export function registerTools(server: McpServer, ctx: McpContext) {
       for (const [index, q] of a.questions.entries()) {
         try {
           assertAnswerInOptions(q.options, q.correctAnswer);
-          const moduleId = await resolveModuleId(ctx.db, q.moduleId, q.lessonId);
+          const moduleId = await resolveModuleId(
+            ctx.db,
+            q.moduleId,
+            q.lessonId,
+          );
           const dto = await validateDto(CreateQuestionDto, { ...q, moduleId });
           const row = await ctx.questions.create(dto);
           created.push({ index, id: row.id });
@@ -328,7 +343,12 @@ export function registerTools(server: McpServer, ctx: McpContext) {
       }
 
       return {
-        result: { createdCount: created.length, failedCount: failed.length, created, failed },
+        result: {
+          createdCount: created.length,
+          failedCount: failed.length,
+          created,
+          failed,
+        },
         audit: created.length
           ? {
               details: {
@@ -351,13 +371,104 @@ export function registerTools(server: McpServer, ctx: McpContext) {
       ...Object.fromEntries(
         Object.entries(moduleFields).map(([k, v]) => [k, v.optional()]),
       ),
-    } as { id: z.ZodString } & { [K in keyof typeof moduleFields]: z.ZodOptional<(typeof moduleFields)[K]> },
+      quizConfigs: z.array(quizConfigInput).optional(),
+    } as {
+      id: z.ZodString;
+      quizConfigs?: z.ZodOptional<z.ZodArray<typeof quizConfigInput>>;
+    } & {
+      [K in keyof typeof moduleFields]: z.ZodOptional<(typeof moduleFields)[K]>;
+    },
     async ({ id, ...changes }) => {
       const dto = await validateDto(UpdateModuleDto, changes);
       const updated = await ctx.modules.update(id, dto);
       return {
         result: { id: updated.id, slug: updated.slug, name: updated.name },
         audit: { targetId: id, details: { fields: Object.keys(changes) } },
+      };
+    },
+  );
+
+  tool(
+    "create_quiz_config",
+    "Create a quiz configuration for a module. It goes live immediately.",
+    "modules:write",
+    {
+      moduleId: z
+        .string()
+        .uuid()
+        .describe("ID of the module (see list_modules)"),
+      name: z.string().min(1).describe("Name of the quiz configuration"),
+      numQuestions: z.number().int().min(1).describe("Number of questions"),
+      durationSec: z.number().int().min(1).describe("Duration in seconds"),
+    },
+    async (a) => {
+      const dto = await validateDto(CreateQuizConfigDto, {
+        name: a.name,
+        numQuestions: a.numQuestions,
+        durationSec: a.durationSec,
+      });
+      const created = await ctx.modules.createQuizConfig(a.moduleId, dto);
+      return {
+        result: {
+          id: created.id,
+          name: created.name,
+          numQuestions: created.numQuestions,
+          durationSec: created.durationSec,
+          moduleId: created.moduleId,
+        },
+        audit: {
+          targetId: created.id,
+          details: { moduleId: a.moduleId, name: created.name },
+        },
+      };
+    },
+  );
+
+  tool(
+    "update_quiz_config",
+    "Update fields of a quiz configuration.",
+    "modules:write",
+    {
+      id: z.string().uuid().describe("ID of the quiz config to update"),
+      name: z.string().min(1).optional(),
+      numQuestions: z.number().int().min(1).optional(),
+      durationSec: z.number().int().min(1).optional(),
+    },
+    async ({ id, ...changes }) => {
+      const existing = await ctx.db.quizConfig.findUnique({ where: { id } });
+      if (!existing) {
+        throw new Error(`Quiz config with id '${id}' not found`);
+      }
+      const dto = await validateDto(CreateQuizConfigDto, {
+        name: changes.name ?? existing.name,
+        numQuestions: changes.numQuestions ?? existing.numQuestions,
+        durationSec: changes.durationSec ?? existing.durationSec,
+      });
+      const updated = await ctx.modules.updateQuizConfig(id, dto);
+      return {
+        result: {
+          id: updated.id,
+          name: updated.name,
+          numQuestions: updated.numQuestions,
+          durationSec: updated.durationSec,
+        },
+        audit: { targetId: id, details: { fields: Object.keys(changes) } },
+      };
+    },
+  );
+
+  tool(
+    "delete_quiz_config",
+    "Delete a quiz configuration by ID.",
+    "modules:write",
+    {
+      id: z.string().uuid().describe("ID of the quiz config to delete"),
+    },
+    async ({ id }) => {
+      const deleted = await ctx.modules.deleteQuizConfig(id);
+      return {
+        result: { id: deleted.id, name: deleted.name },
+        audit: { targetId: id, details: { name: deleted.name } },
       };
     },
   );
@@ -380,8 +491,11 @@ export function registerTools(server: McpServer, ctx: McpContext) {
       if (changes.options || changes.correctAnswer) {
         const existing = await ctx.questions.findOne(id);
         const options =
-          changes.options ?? ((existing.options as string[] | null) ?? []);
-        assertAnswerInOptions(options, changes.correctAnswer ?? existing.correctAnswer);
+          changes.options ?? (existing.options as string[] | null) ?? [];
+        assertAnswerInOptions(
+          options,
+          changes.correctAnswer ?? existing.correctAnswer,
+        );
       }
       let moduleId = changes.moduleId;
       if (!moduleId && changes.lessonId) {
@@ -395,6 +509,39 @@ export function registerTools(server: McpServer, ctx: McpContext) {
       return {
         result: { id: updated.id },
         audit: { targetId: id, details: { fields: Object.keys(changes) } },
+      };
+    },
+  );
+
+  // -------------------------------------------------------------- delete
+  tool(
+    "delete_module",
+    "Delete a module by ID (cascades to its quiz configs and questions).",
+    "modules:write",
+    {
+      id: z.string().uuid().describe("ID of the module to delete"),
+    },
+    async ({ id }) => {
+      const deleted = await ctx.modules.remove(id);
+      return {
+        result: { id: deleted.id, slug: deleted.slug, name: deleted.name },
+        audit: { targetId: id, details: { slug: deleted.slug } },
+      };
+    },
+  );
+
+  tool(
+    "delete_question",
+    "Delete a question by ID.",
+    "questions:write",
+    {
+      id: z.string().uuid().describe("ID of the question to delete"),
+    },
+    async ({ id }) => {
+      const deleted = await ctx.questions.remove(id);
+      return {
+        result: { id: deleted.id },
+        audit: { targetId: id },
       };
     },
   );
