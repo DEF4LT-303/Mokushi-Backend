@@ -9,6 +9,7 @@ import {
 } from "@nestjs/swagger";
 import { CurrentUser } from "src/auth/decorators/current-user.decorator";
 import { JwtGuard } from "src/auth/guards/jwt.guard";
+import { ActivityGridResponseDto } from "./dto/activity-grid.dto";
 import { ProgressService } from "./progress.service";
 
 @ApiTags("Progress")
@@ -31,6 +32,42 @@ export class ProgressController {
     return this.progressService.getOverview(
       userId,
       this.progressService.parseLevel(jlptLevel),
+    );
+  }
+
+  @Get("activity-grid")
+  @ApiOperation({
+    summary:
+      "User activity grid (GitHub-style heatmap) with dynamic quartile levels and hard words",
+  })
+  @ApiQuery({
+    name: "year",
+    required: false,
+    type: Number,
+    description:
+      "Target calendar year (e.g. 2026). Defaults to the trailing 365 days if omitted.",
+  })
+  @ApiQuery({
+    name: "jlptLevel",
+    required: false,
+    enum: ["N5", "N4"],
+    description: "Optional filter by JLPT level (N5 or N4)",
+  })
+  @ApiUnauthorizedResponse({ description: "Unauthorized" })
+  @ApiOkResponse({
+    type: ActivityGridResponseDto,
+    description: "Activity grid data for calendar heatmap visualization",
+  })
+  getActivityGrid(
+    @CurrentUser() user: any,
+    @Query("year") year?: string,
+    @Query("jlptLevel") jlptLevel?: string,
+  ) {
+    const userId = user?.id || user?.userId || user?.sub;
+    return this.progressService.getActivityGrid(
+      userId,
+      this.progressService.parseYear(year),
+      this.progressService.parseOptionalLevel(jlptLevel),
     );
   }
 

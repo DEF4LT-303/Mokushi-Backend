@@ -1,0 +1,241 @@
+import { BadRequestException } from "@nestjs/common";
+import { Test, TestingModule } from "@nestjs/testing";
+import { JlptLevel } from "@prisma/client";
+import { DatabaseService } from "src/database/database.service";
+import {
+  calculateDynamicLevel,
+  ProgressService,
+} from "./progress.service";
+
+describe("ProgressService", () => {
+  let service: ProgressService;
+  let db: any;
+
+  beforeEach(async () => {
+    db = {
+      module: {
+        findMany: jest.fn(),
+      },
+      userAttempt: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      rapidFireLesson: {
+        count: jest.fn().mockResolvedValue(0),
+      },
+      rapidFireOverallStat: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
+      rapidFireLessonStat: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      hardWord: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        ProgressService,
+        {
+          provide: DatabaseService,
+          useValue: db,
+        },
+      ],
+    }).compile();
+
+    service = module.get<ProgressService>(ProgressService);
+  });
+
+  it("should be defined", () => {
+    expect(service).toBeDefined();
+  });
+
+  describe("calculateDynamicLevel", () => {
+    it("should return 0 when count or maxCount is 0", () => {
+      expect(calculateDynamicLevel(0, 10)).toBe(0);
+      expect(calculateDynamicLevel(5, 0)).toBe(0);
+      expect(calculateDynamicLevel(-1, 10)).toBe(0);
+    });
+
+    it("should calculate correct quartiles when maxCount = 4", () => {
+      expect(calculateDynamicLevel(1, 4)).toBe(1);
+      expect(calculateDynamicLevel(2, 4)).toBe(2);
+      expect(calculateDynamicLevel(3, 4)).toBe(3);
+      expect(calculateDynamicLevel(4, 4)).toBe(4);
+    });
+
+    it("should calculate correct quartiles when maxCount = 20", () => {
+      // step = Math.ceil(20 / 4) = 5
+      expect(calculateDynamicLevel(1, 20)).toBe(1);
+      expect(calculateDynamicLevel(5, 20)).toBe(1);
+      expect(calculateDynamicLevel(6, 20)).toBe(2);
+      expect(calculateDynamicLevel(10, 20)).toBe(2);
+      expect(calculateDynamicLevel(11, 20)).toBe(3);
+      expect(calculateDynamicLevel(15, 20)).toBe(3);
+      expect(calculateDynamicLevel(16, 20)).toBe(4);
+      expect(calculateDynamicLevel(20, 20)).toBe(4);
+    });
+
+    it("should calculate correct quartiles for uneven maxCount = 10", () => {
+      // step = Math.ceil(10 / 4) = 3
+      expect(calculateDynamicLevel(1, 10)).toBe(1);
+      expect(calculateDynamicLevel(3, 10)).toBe(1);
+      expect(calculateDynamicLevel(4, 10)).toBe(2);
+      expect(calculateDynamicLevel(6, 10)).toBe(2);
+      expect(calculateDynamicLevel(7, 10)).toBe(3);
+      expect(calculateDynamicLevel(9, 10)).toBe(3);
+      expect(calculateDynamicLevel(10, 10)).toBe(4);
+    });
+  });
+
+  describe("parseOptionalLevel", () => {
+    it("should return undefined if raw is empty or undefined", () => {
+      expect(service.parseOptionalLevel(undefined)).toBeUndefined();
+      expect(service.parseOptionalLevel("")).toBeUndefined();
+    });
+
+    it("should parse valid JLPT levels regardless of case", () => {
+      expect(service.parseOptionalLevel("n5")).toBe(JlptLevel.N5);
+      expect(service.parseOptionalLevel("N4")).toBe(JlptLevel.N4);
+    });
+
+    it("should throw BadRequestException on invalid level", () => {
+      expect(() => service.parseOptionalLevel("N1")).toThrow(
+        BadRequestException,
+      );
+    });
+  });
+
+  describe("parseYear", () => {
+    it("should return undefined if raw is empty or undefined", () => {
+      expect(service.parseYear(undefined)).toBeUndefined();
+      expect(service.parseYear("")).toBeUndefined();
+    });
+
+    it("should parse valid year string", () => {
+      expect(service.parseYear("2026")).toBe(2026);
+    });
+
+    it("should throw BadRequestException for invalid or out of range years", () => {
+      expect(() => service.parseYear("abcd")).toThrow(BadRequestException);
+      expect(() => service.parseYear("1990")).toThrow(BadRequestException);
+      expect(() => service.parseYear("2150")).toThrow(BadRequestException);
+    });
+  });
+
+  describe("getActivityGrid", () => {
+    it("should generate a complete calendar year grid with default zeros", async () => {
+      const result = await service.getActivityGrid("user-1", 2026);
+
+      expect(result.startDate).toBe("2026-01-01");
+      expect(result.endDate).toBe("2026-12-31");
+      expect(result.activities).toHaveLength(365);
+      expect(result.totalActivities).toBe(0);
+      expect(result.totalQuizzes).toBe(0);
+      expect(result.totalRapidFire).toBe(0);
+      expect(result.totalHardWords).toBe(0);
+      expect(result.activeDays).toBe(0);
+
+      const firstDay = result.activities[0];
+      expect(firstDay.date).toBe("2026-01-01");
+      expect(firstDay.count).toBe(0);
+      expect(firstDay.level).toBe(0);
+      expect(firstDay.hardWordsCount).toBe(0);
+      expect(firstDay.details).toEqual({
+        quizzes: 0,
+        rapidFire: 0,
+        hardWords: 0,
+      });
+    });
+
+    it("should correctly aggregate quizzes, rapid-fire, and hard words across dates", async () => {
+      db.userAttempt.findMany.mockResolvedValue([
+        { submittedAt: new Date("2026-03-10T10:00:00.000Z") },
+        { submittedAt: new Date("2026-03-10T14:30:00.000Z") },
+        { submittedAt: new Date("2026-03-11T09:00:00.000Z") },
+      ]);
+
+      db.rapidFireLessonStat.findMany.mockResolvedValue([
+        { lastPracticed: new Date("2026-03-10T12:00:00.000Z") },
+        { lastPracticed: new Date("2026-03-12T16:00:00.000Z") },
+      ]);
+
+      db.hardWord.findMany.mockResolvedValue([
+        { createdAt: new Date("2026-03-10T12:05:00.000Z") },
+        { createdAt: new Date("2026-03-10T12:06:00.000Z") },
+        { createdAt: new Date("2026-03-15T08:00:00.000Z") },
+      ]);
+
+      const result = await service.getActivityGrid("user-1", 2026);
+
+      expect(result.totalQuizzes).toBe(3);
+      expect(result.totalRapidFire).toBe(2);
+      expect(result.totalActivities).toBe(5);
+      expect(result.totalHardWords).toBe(3);
+      expect(result.activeDays).toBe(3); // 2026-03-10, 2026-03-11, 2026-03-12
+
+      // Check March 10: 2 quizzes + 1 rapidFire = count 3. 2 hardWords.
+      const march10 = result.activities.find((a) => a.date === "2026-03-10");
+      expect(march10).toBeDefined();
+      expect(march10?.count).toBe(3);
+      expect(march10?.hardWordsCount).toBe(2);
+      expect(march10?.details).toEqual({
+        quizzes: 2,
+        rapidFire: 1,
+        hardWords: 2,
+      });
+
+      // March 10 is max count (3), so level should be 3 (step = Math.ceil(3/4) = 1)
+      expect(march10?.level).toBe(3);
+
+      // Check March 11: 1 quiz + 0 rapidFire = count 1. 0 hardWords.
+      const march11 = result.activities.find((a) => a.date === "2026-03-11");
+      expect(march11?.count).toBe(1);
+      expect(march11?.hardWordsCount).toBe(0);
+      expect(march11?.details).toEqual({
+        quizzes: 1,
+        rapidFire: 0,
+        hardWords: 0,
+      });
+
+      // Check March 12: 0 quizzes + 1 rapidFire = count 1
+      const march12 = result.activities.find((a) => a.date === "2026-03-12");
+      expect(march12?.count).toBe(1);
+
+      // Longest streak: 3 days (March 10, 11, 12)
+      expect(result.longestStreak).toBe(3);
+    });
+
+    it("should filter queries by jlptLevel when provided", async () => {
+      await service.getActivityGrid("user-1", 2026, JlptLevel.N5);
+
+      expect(db.userAttempt.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userId: "user-1",
+            quiz: { jlptLevel: JlptLevel.N5 },
+          }),
+        }),
+      );
+
+      expect(db.rapidFireLessonStat.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userId: "user-1",
+            rapidFireLesson: { jlptLevel: JlptLevel.N5 },
+          }),
+        }),
+      );
+
+      expect(db.hardWord.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userId: "user-1",
+            rapidFireWord: { rapidFireLesson: { jlptLevel: JlptLevel.N5 } },
+          }),
+        }),
+      );
+    });
+  });
+});
