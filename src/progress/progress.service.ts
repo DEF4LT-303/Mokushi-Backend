@@ -1,6 +1,10 @@
 import { BadRequestException, Injectable } from "@nestjs/common";
 import { CategoryType, JlptLevel, UserAttemptStatus } from "@prisma/client";
 import { DatabaseService } from "src/database/database.service";
+import {
+  ActivityDayDto,
+  ActivityGridResponseDto,
+} from "./dto/activity-grid.dto";
 
 /** Best normalized score (0-100) at which a module counts as mastered. */
 export const MASTERY_THRESHOLD = 70;
@@ -10,6 +14,19 @@ export type ModuleProgressStatus = "NOT_STARTED" | "IN_PROGRESS" | "MASTERED";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const dayKey = (d: Date) => Math.floor(d.getTime() / DAY_MS);
 const round = (n: number, p = 1) => Number(n.toFixed(p));
+
+/**
+ * Calculates GitHub-style quartile level (0-4) dynamically based on the user's
+ * maximum daily activity count in the period.
+ */
+export function calculateDynamicLevel(count: number, maxCount: number): number {
+  if (count <= 0 || maxCount <= 0) return 0;
+  const step = Math.ceil(maxCount / 4);
+  if (count <= step) return 1;
+  if (count <= step * 2) return 2;
+  if (count <= step * 3) return 3;
+  return 4;
+}
 
 @Injectable()
 export class ProgressService {
@@ -56,9 +73,239 @@ export class ProgressService {
     return this.buildCategory(userId, level, category, true);
   }
 
+  async getActivityGrid(
+    userId: string,
+    year?: number,
+    level?: JlptLevel,
+  ): Promise<ActivityGridResponseDto> {
+    let startDate: Date;
+    let endDate: Date;
+
+    if (year) {
+      startDate = new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0));
+      endDate = new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999));
+    } else {
+      const now = new Date();
+      endDate = new Date(
+        Date.UTC(
+          now.getUTCFullYear(),
+          now.getUTCMonth(),
+          now.getUTCDate(),
+          23,
+          59,
+          59,
+          999,
+        ),
+      );
+      startDate = new Date(
+        Date.UTC(
+          now.getUTCFullYear(),
+          now.getUTCMonth(),
+          now.getUTCDate() - 364,
+          0,
+          0,
+          0,
+          0,
+        ),
+      );
+    }
+
+    const attemptWhere: any = {
+      userId,
+      status: UserAttemptStatus.COMPLETED,
+      submittedAt: {
+        gte: startDate,
+        lte: endDate,
+      },
+    };
+    if (level) {
+      attemptWhere.quiz = { jlptLevel: level };
+    }
+
+    const rfWhere: any = {
+      userId,
+      lastPracticed: {
+        gte: startDate,
+        lte: endDate,
+      },
+    };
+    if (level) {
+      rfWhere.rapidFireLesson = { jlptLevel: level };
+    }
+
+    const hwWhere: any = {
+      userId,
+      createdAt: {
+        gte: startDate,
+        lte: endDate,
+      },
+    };
+    if (level) {
+      hwWhere.rapidFireWord = { rapidFireLesson: { jlptLevel: level } };
+    }
+
+    const [attempts, rapidFireStats, hardWords] = await Promise.all([
+      this.db.userAttempt.findMany({
+        where: attemptWhere,
+        select: { submittedAt: true },
+      }),
+      this.db.rapidFireLessonStat.findMany({
+        where: rfWhere,
+        select: { lastPracticed: true },
+      }),
+      this.db.hardWord.findMany({
+        where: hwWhere,
+        select: { createdAt: true },
+      }),
+    ]);
+
+    // Build map for each day in range (YYYY-MM-DD)
+    const dayMap = new Map<
+      string,
+      { quizzes: number; rapidFire: number; hardWords: number }
+    >();
+
+    const cursor = new Date(
+      Date.UTC(
+        startDate.getUTCFullYear(),
+        startDate.getUTCMonth(),
+        startDate.getUTCDate(),
+      ),
+    );
+    const endCursor = new Date(
+      Date.UTC(
+        endDate.getUTCFullYear(),
+        endDate.getUTCMonth(),
+        endDate.getUTCDate(),
+      ),
+    );
+
+    while (cursor <= endCursor) {
+      const key = cursor.toISOString().slice(0, 10);
+      dayMap.set(key, { quizzes: 0, rapidFire: 0, hardWords: 0 });
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+
+    for (const a of attempts) {
+      if (a.submittedAt) {
+        const key = a.submittedAt.toISOString().slice(0, 10);
+        const entry = dayMap.get(key);
+        if (entry) entry.quizzes++;
+      }
+    }
+
+    for (const rf of rapidFireStats) {
+      if (rf.lastPracticed) {
+        const key = rf.lastPracticed.toISOString().slice(0, 10);
+        const entry = dayMap.get(key);
+        if (entry) entry.rapidFire++;
+      }
+    }
+
+    for (const hw of hardWords) {
+      if (hw.createdAt) {
+        const key = hw.createdAt.toISOString().slice(0, 10);
+        const entry = dayMap.get(key);
+        if (entry) entry.hardWords++;
+      }
+    }
+
+    let maxCount = 0;
+    let totalQuizzes = 0;
+    let totalRapidFire = 0;
+    let totalHardWords = 0;
+    let activeDays = 0;
+
+    const activeDaysSet = new Set<number>();
+
+    for (const [dateStr, entry] of dayMap.entries()) {
+      const count = entry.quizzes + entry.rapidFire;
+      if (count > maxCount) {
+        maxCount = count;
+      }
+      totalQuizzes += entry.quizzes;
+      totalRapidFire += entry.rapidFire;
+      totalHardWords += entry.hardWords;
+      if (count > 0) {
+        activeDays++;
+        activeDaysSet.add(dayKey(new Date(dateStr + "T00:00:00.000Z")));
+      }
+    }
+
+    // Calculate streaks
+    const today = dayKey(new Date());
+    let streakCursor = activeDaysSet.has(today) ? today : today - 1;
+    let currentStreak = 0;
+    while (activeDaysSet.has(streakCursor)) {
+      currentStreak++;
+      streakCursor--;
+    }
+
+    const sortedActiveDays = [...activeDaysSet].sort((a, b) => a - b);
+    let longestStreak = 0;
+    let run = 0;
+    for (let i = 0; i < sortedActiveDays.length; i++) {
+      run =
+        i > 0 && sortedActiveDays[i] === sortedActiveDays[i - 1] + 1
+          ? run + 1
+          : 1;
+      longestStreak = Math.max(longestStreak, run);
+    }
+
+    const activities: ActivityDayDto[] = [];
+    for (const [dateStr, entry] of dayMap.entries()) {
+      const count = entry.quizzes + entry.rapidFire;
+      const levelVal = calculateDynamicLevel(count, maxCount);
+      activities.push({
+        date: dateStr,
+        count,
+        level: levelVal,
+        hardWordsCount: entry.hardWords,
+        details: {
+          quizzes: entry.quizzes,
+          rapidFire: entry.rapidFire,
+          hardWords: entry.hardWords,
+        },
+      });
+    }
+
+    return {
+      totalActivities: totalQuizzes + totalRapidFire,
+      totalQuizzes,
+      totalRapidFire,
+      totalHardWords,
+      activeDays,
+      currentStreak,
+      longestStreak,
+      startDate: startDate.toISOString().slice(0, 10),
+      endDate: endDate.toISOString().slice(0, 10),
+      activities,
+    };
+  }
+
   /* ------------------------------------------------------------------ */
   /* Helpers                                                            */
   /* ------------------------------------------------------------------ */
+
+  parseOptionalLevel(raw?: string): JlptLevel | undefined {
+    if (!raw) return undefined;
+    const v = raw.toUpperCase();
+    if (!(v in JlptLevel)) {
+      throw new BadRequestException(`Invalid jlptLevel '${raw}'`);
+    }
+    return v as JlptLevel;
+  }
+
+  parseYear(raw?: string): number | undefined {
+    if (!raw) return undefined;
+    const year = parseInt(raw, 10);
+    if (isNaN(year) || year < 2000 || year > 2100) {
+      throw new BadRequestException(
+        `Invalid year '${raw}'. Year must be between 2000 and 2100.`,
+      );
+    }
+    return year;
+  }
 
   parseLevel(raw?: string): JlptLevel {
     if (!raw) return JlptLevel.N5;
