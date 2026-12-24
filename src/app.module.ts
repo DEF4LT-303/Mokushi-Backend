@@ -22,12 +22,14 @@ import { TeamModule } from "./team/team.module";
 import { ApiKeysModule } from "./api-keys/api-keys.module";
 import { McpModule } from "./mcp/mcp.module";
 import { VersionModule } from "./version/version.module";
+import { EmailModule } from "./email/email.module";
 
 @Module({
   imports: [
     ScheduleModule.forRoot(),
     AppCacheModule,
     DatabaseModule,
+    EmailModule,
     AuthModule,
     UsersModule,
     ModuleModule,

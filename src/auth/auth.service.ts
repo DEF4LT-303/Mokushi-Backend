@@ -2,15 +2,19 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  UnauthorizedException,
 } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import { Prisma } from "@prisma/client";
 import * as bcrypt from "bcrypt";
+import * as crypto from "crypto";
 import { SafeUser } from "prisma/safe-user.select";
 import { hashToken, parseExpiryToDate } from "src/common/utils/jwt.helpers";
 import { DatabaseService } from "src/database/database.service";
+import { EmailService } from "src/email/email.service";
 import { UsersService } from "src/users/users.service";
 import { AuthPayloadDto } from "./dto/auth.dto";
+import { ResendOtpDto, VerifyEmailDto } from "./dto/verify-email.dto";
 
 @Injectable()
 export class AuthService {
@@ -18,6 +22,7 @@ export class AuthService {
     private readonly databaseService: DatabaseService,
     private readonly jwtService: JwtService,
     private readonly usersService: UsersService,
+    private readonly emailService: EmailService,
   ) {}
 
   async validateUser(authPayloadDto: AuthPayloadDto) {
@@ -38,7 +43,117 @@ export class AuthService {
     const isPasswordValid = await bcrypt.compare(password, user.password);
     if (!isPasswordValid) return null;
 
+    if (!user.isEmailVerified) {
+      throw new UnauthorizedException(
+        "Your email address is not verified. Please verify your email before logging in.",
+      );
+    }
+
     return user;
+  }
+
+  async generateAndSendOtp(user: {
+    id: string;
+    email: string;
+    fullName?: string | null;
+  }) {
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const otpHash = await bcrypt.hash(otp, 10);
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
+
+    // Remove old OTPs for this user
+    await this.databaseService.emailVerificationOtp.deleteMany({
+      where: { userId: user.id },
+    });
+
+    // Save hashed OTP
+    await this.databaseService.emailVerificationOtp.create({
+      data: {
+        userId: user.id,
+        otpHash,
+        expiresAt,
+      },
+    });
+
+    // Send email with plain OTP
+    await this.emailService.sendVerificationOtp(
+      user.email,
+      otp,
+      user.fullName ?? undefined,
+    );
+  }
+
+  async verifyEmail(verifyEmailDto: VerifyEmailDto) {
+    const email = verifyEmailDto.email.toLowerCase().trim();
+
+    const user = await this.databaseService.user.findUnique({
+      where: { email },
+    });
+
+    if (!user) {
+      throw new NotFoundException("User not found");
+    }
+
+    if (user.isEmailVerified) {
+      throw new BadRequestException("Email is already verified");
+    }
+
+    const otpRecord = await this.databaseService.emailVerificationOtp.findFirst(
+      {
+        where: {
+          userId: user.id,
+          expiresAt: { gt: new Date() },
+        },
+        orderBy: { createdAt: "desc" },
+      },
+    );
+
+    if (!otpRecord) {
+      throw new BadRequestException(
+        "Verification code has expired or is invalid. Please request a new code.",
+      );
+    }
+
+    const isMatch = await bcrypt.compare(verifyEmailDto.otp, otpRecord.otpHash);
+    if (!isMatch) {
+      throw new BadRequestException("Invalid verification code");
+    }
+
+    // Mark as verified and clean up OTPs
+    await this.databaseService.$transaction([
+      this.databaseService.user.update({
+        where: { id: user.id },
+        data: { isEmailVerified: true },
+      }),
+      this.databaseService.emailVerificationOtp.deleteMany({
+        where: { userId: user.id },
+      }),
+    ]);
+
+    // Return session tokens and user
+    return this.generateTokensAndSave(user.id);
+  }
+
+  async resendOtp(resendOtpDto: ResendOtpDto) {
+    const email = resendOtpDto.email.toLowerCase().trim();
+
+    const user = await this.databaseService.user.findUnique({
+      where: { email },
+    });
+
+    if (!user) {
+      throw new NotFoundException("User not found");
+    }
+
+    if (user.isEmailVerified) {
+      throw new BadRequestException("Email is already verified");
+    }
+
+    await this.generateAndSendOtp(user);
+
+    return {
+      message: "A new verification code has been sent to your email address.",
+    };
   }
 
   async generateTokensAndSave(userId: string) {

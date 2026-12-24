@@ -127,15 +127,21 @@ export class UsersService {
           lastName,
           picture,
           provider: "google",
+          isEmailVerified: true,
         },
       });
     } else {
-      // Update existing user's name if it changed
       const fullName = `${firstName} ${lastName}`.trim();
-      if (user.fullName !== fullName) {
+      const needsNameUpdate = user.fullName !== fullName;
+      const needsVerificationUpdate = !user.isEmailVerified;
+
+      if (needsNameUpdate || needsVerificationUpdate) {
         user = await this.databaseService.user.update({
           where: { id: user.id },
-          data: { fullName },
+          data: {
+            ...(needsNameUpdate ? { fullName } : {}),
+            ...(needsVerificationUpdate ? { isEmailVerified: true } : {}),
+          },
         });
         await this.cache?.delete(`auth:user:${user.id}`);
       }

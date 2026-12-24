@@ -20,6 +20,7 @@ describe("AuthController", () => {
     lastName: "User",
     picture: null,
     role: Role.USER,
+    isEmailVerified: true,
     createdAt: new Date(),
     updatedAt: new Date(),
     purchases: [
@@ -37,6 +38,15 @@ describe("AuthController", () => {
         refreshToken: "refresh-token-123",
         user: mockSafeUser,
       }),
+      generateAndSendOtp: jest.fn().mockResolvedValue(undefined),
+      verifyEmail: jest.fn().mockResolvedValue({
+        accessToken: "access-token-123",
+        refreshToken: "refresh-token-123",
+        user: mockSafeUser,
+      }),
+      resendOtp: jest.fn().mockResolvedValue({
+        message: "A new verification code has been sent to your email address.",
+      }),
       getCurrentUser: jest.fn().mockResolvedValue(mockSafeUser),
       rotateRefreshToken: jest.fn(),
       logout: jest.fn(),
@@ -44,7 +54,11 @@ describe("AuthController", () => {
     };
 
     usersService = {
-      create: jest.fn().mockResolvedValue({ id: "user-123" }),
+      create: jest.fn().mockResolvedValue({
+        id: "user-123",
+        email: "new@mokushiken.com",
+        fullName: "New User",
+      }),
       findById: jest.fn().mockResolvedValue(mockSafeUser),
     };
 
@@ -96,20 +110,49 @@ describe("AuthController", () => {
   });
 
   describe("register", () => {
-    it("should register user and return user with purchases", async () => {
+    it("should register user, trigger OTP sending, and return message without cookies", async () => {
       const createUserDto = {
         email: "new@mokushiken.com",
         password: "Password123!",
         fullName: "New User",
       };
+
+      const response = await controller.register(createUserDto as any);
+
+      expect(response.message).toContain("Registration successful");
+      expect(response.email).toBe("new@mokushiken.com");
+      expect(response.requiresEmailVerification).toBe(true);
+      expect(authService.generateAndSendOtp).toHaveBeenCalled();
+    });
+  });
+
+  describe("verifyEmail", () => {
+    it("should verify email with OTP, set auth cookies, and return user", async () => {
+      const verifyEmailDto = {
+        email: "new@mokushiken.com",
+        otp: "123456",
+      };
       const mockRes = { cookie: jest.fn() } as any;
 
-      const response = await controller.register(createUserDto as any, mockRes);
+      const response = await controller.verifyEmail(verifyEmailDto, mockRes);
 
-      expect(response.message).toBe("Registration successful");
+      expect(response.message).toBe("Email verified successfully");
       expect(response.user).toEqual(mockSafeUser);
-      expect(response.user.purchases).toBeDefined();
+      expect(authService.verifyEmail).toHaveBeenCalledWith(verifyEmailDto);
       expect(mockRes.cookie).toHaveBeenCalled();
+    });
+  });
+
+  describe("resendOtp", () => {
+    it("should call resendOtp service and return confirmation message", async () => {
+      const resendOtpDto = {
+        email: "new@mokushiken.com",
+      };
+
+      const response = await controller.resendOtp(resendOtpDto);
+
+      expect(response.message).toContain("verification code has been sent");
+      expect(authService.resendOtp).toHaveBeenCalledWith(resendOtpDto);
     });
   });
 

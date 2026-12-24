@@ -30,6 +30,7 @@ model User {
   picture   String?
   role      Role    @default(USER)
   provider  String  @default("local")
+  isEmailVerified Boolean @default(false)
 
   userAttempts UserAttempt[]
   hardWords    HardWord[]
@@ -46,6 +47,18 @@ model User {
   assignedTickets       SupportTicket[]        @relation("AssignedTickets")
   ticketResponses       TicketResponse[]
   apiKeys               ApiKey[]
+  emailVerificationOtps EmailVerificationOtp[]
+}
+
+model EmailVerificationOtp {
+  id        String   @id @default(uuid())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  otpHash   String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
 }
 
 model ApiKey {

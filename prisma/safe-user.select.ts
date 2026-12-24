@@ -8,6 +8,7 @@ export const safeUserSelect = {
   lastName: true,
   picture: true,
   role: true,
+  isEmailVerified: true,
   createdAt: true,
   updatedAt: true,
   purchases: {

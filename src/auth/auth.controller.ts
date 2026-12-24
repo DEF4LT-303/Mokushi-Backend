@@ -32,6 +32,7 @@ import { UsersService } from "src/users/users.service";
 import { AuthService } from "./auth.service";
 import { ChangePasswordDto } from "./dto/change-password.dto";
 import { DeleteAccountDto } from "./dto/delete-account.dto";
+import { ResendOtpDto, VerifyEmailDto } from "./dto/verify-email.dto";
 import { JwtGuard } from "./guards/jwt.guard";
 import { LocalGuard } from "./guards/local.guard";
 
@@ -80,35 +81,24 @@ export class AuthController {
 
   @Post("register")
   @ApiOperation({
-    summary: "Register a new user and return JWT token in cookies",
+    summary: "Register a new user and send verification OTP code",
   })
   @ApiBody({ type: CreateUserDto })
   @ApiResponse({
     status: 201,
-    description: "User registered successfully with cookies set",
+    description: "User registered successfully; verification email sent",
   })
   @ApiConflictResponse({ description: "Email already exists" })
-  async register(
-    @Body(ValidationPipe) createUserDto: CreateUserDto,
-    @Res({ passthrough: true }) res: Response,
-  ) {
+  async register(@Body(ValidationPipe) createUserDto: CreateUserDto) {
     try {
       const user = await this.usersService.create(createUserDto);
-      const result = await this.authService.generateTokensAndSave(user.id);
-
-      // Set secure HTTP-only cookies
-      const isProduction = process.env.NODE_ENV === "production";
-      setAuthCookies(
-        res,
-        result.accessToken,
-        result.refreshToken,
-        isProduction,
-      );
+      await this.authService.generateAndSendOtp(user);
 
       return {
-        message: "Registration successful",
-        user: result.user,
-        accessToken: result.accessToken,
+        message:
+          "Registration successful. Please check your email for your 6-digit verification code.",
+        email: user.email,
+        requiresEmailVerification: true,
       };
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError) {
@@ -118,6 +108,51 @@ export class AuthController {
       }
       throw error;
     }
+  }
+
+  @Post("verify-email")
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Verify user email using 6-digit OTP code and set session cookies",
+  })
+  @ApiBody({ type: VerifyEmailDto })
+  @ApiResponse({
+    status: 200,
+    description: "Email verified successfully with cookies set",
+  })
+  @ApiResponse({ status: 400, description: "Invalid or expired OTP" })
+  @ApiResponse({ status: 404, description: "User not found" })
+  async verifyEmail(
+    @Body(ValidationPipe) verifyEmailDto: VerifyEmailDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.authService.verifyEmail(verifyEmailDto);
+
+    // Set secure HTTP-only cookies
+    const isProduction = process.env.NODE_ENV === "production";
+    setAuthCookies(res, result.accessToken, result.refreshToken, isProduction);
+
+    return {
+      message: "Email verified successfully",
+      user: result.user,
+      accessToken: result.accessToken,
+    };
+  }
+
+  @Post("resend-otp")
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Resend verification OTP code to user email",
+  })
+  @ApiBody({ type: ResendOtpDto })
+  @ApiResponse({
+    status: 200,
+    description: "Verification code resent successfully",
+  })
+  @ApiResponse({ status: 400, description: "Email is already verified" })
+  @ApiResponse({ status: 404, description: "User not found" })
+  async resendOtp(@Body(ValidationPipe) resendOtpDto: ResendOtpDto) {
+    return this.authService.resendOtp(resendOtpDto);
   }
 
   @Post("refresh-token")

@@ -1,10 +1,15 @@
-import { BadRequestException, NotFoundException } from "@nestjs/common";
+import {
+  BadRequestException,
+  NotFoundException,
+  UnauthorizedException,
+} from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import { Test, TestingModule } from "@nestjs/testing";
 import { PlanType, Prisma, Role } from "@prisma/client";
 import * as bcrypt from "bcrypt";
 import { SafeUser } from "prisma/safe-user.select";
 import { DatabaseService } from "src/database/database.service";
+import { EmailService } from "src/email/email.service";
 import { UsersService } from "src/users/users.service";
 import { AuthService } from "./auth.service";
 
@@ -13,6 +18,7 @@ describe("AuthService", () => {
   let databaseService: any;
   let jwtService: any;
   let usersService: any;
+  let emailService: any;
 
   const mockSafeUser: SafeUser = {
     id: "user-uuid-123",
@@ -22,6 +28,7 @@ describe("AuthService", () => {
     lastName: "Learner",
     picture: "https://example.com/avatar.jpg",
     role: Role.USER,
+    isEmailVerified: true,
     createdAt: new Date("2026-01-01T00:00:00.000Z"),
     updatedAt: new Date("2026-01-02T00:00:00.000Z"),
     purchases: [
@@ -49,6 +56,14 @@ describe("AuthService", () => {
         update: jest.fn(),
         updateMany: jest.fn(),
       },
+      emailVerificationOtp: {
+        create: jest.fn().mockResolvedValue({ id: "otp-1" }),
+        findFirst: jest.fn(),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      $transaction: jest
+        .fn()
+        .mockImplementation((promises) => Promise.all(promises)),
     };
 
     jwtService = {
@@ -60,6 +75,10 @@ describe("AuthService", () => {
       findById: jest.fn(),
       findOrCreateGoogleUser: jest.fn(),
       remove: jest.fn(),
+    };
+
+    emailService = {
+      sendVerificationOtp: jest.fn().mockResolvedValue(undefined),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -76,6 +95,10 @@ describe("AuthService", () => {
         {
           provide: UsersService,
           useValue: usersService,
+        },
+        {
+          provide: EmailService,
+          useValue: emailService,
         },
       ],
     }).compile();
@@ -108,6 +131,162 @@ describe("AuthService", () => {
       await expect(
         service.generateTokensAndSave("non-existent-id"),
       ).rejects.toThrow("User not found");
+    });
+  });
+
+  describe("validateUser", () => {
+    const passwordHash = bcrypt.hashSync("Password123!", 10);
+
+    it("should return user if credentials are valid and email is verified", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        email: "test@mokushiken.com",
+        password: passwordHash,
+        isEmailVerified: true,
+      });
+
+      const user = await service.validateUser({
+        email: "test@mokushiken.com",
+        password: "Password123!",
+      });
+
+      expect(user).toBeDefined();
+      expect(user?.id).toBe("user-uuid-123");
+    });
+
+    it("should throw UnauthorizedException if email is not verified", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        email: "test@mokushiken.com",
+        password: passwordHash,
+        isEmailVerified: false,
+      });
+
+      await expect(
+        service.validateUser({
+          email: "test@mokushiken.com",
+          password: "Password123!",
+        }),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it("should return null if password does not match", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        email: "test@mokushiken.com",
+        password: passwordHash,
+        isEmailVerified: true,
+      });
+
+      const user = await service.validateUser({
+        email: "test@mokushiken.com",
+        password: "WrongPassword!",
+      });
+
+      expect(user).toBeNull();
+    });
+  });
+
+  describe("generateAndSendOtp", () => {
+    it("should delete old OTPs, save new hashed OTP, and send email", async () => {
+      await service.generateAndSendOtp({
+        id: "user-uuid-123",
+        email: "test@mokushiken.com",
+        fullName: "Test User",
+      });
+
+      expect(
+        databaseService.emailVerificationOtp.deleteMany,
+      ).toHaveBeenCalledWith({
+        where: { userId: "user-uuid-123" },
+      });
+      expect(databaseService.emailVerificationOtp.create).toHaveBeenCalled();
+      expect(emailService.sendVerificationOtp).toHaveBeenCalled();
+    });
+  });
+
+  describe("verifyEmail", () => {
+    const otpHash = bcrypt.hashSync("123456", 10);
+
+    it("should verify email and return tokens when OTP is valid", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        email: "test@mokushiken.com",
+        isEmailVerified: false,
+      });
+      databaseService.emailVerificationOtp.findFirst.mockResolvedValue({
+        id: "otp-1",
+        userId: "user-uuid-123",
+        otpHash,
+        expiresAt: new Date(Date.now() + 60000),
+      });
+      usersService.findById.mockResolvedValue(mockSafeUser);
+
+      const result = await service.verifyEmail({
+        email: "test@mokushiken.com",
+        otp: "123456",
+      });
+
+      expect(result).toBeDefined();
+      expect(result.user).toEqual(mockSafeUser);
+      expect(databaseService.$transaction).toHaveBeenCalled();
+    });
+
+    it("should throw BadRequestException if already verified", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        email: "test@mokushiken.com",
+        isEmailVerified: true,
+      });
+
+      await expect(
+        service.verifyEmail({ email: "test@mokushiken.com", otp: "123456" }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it("should throw BadRequestException if OTP is invalid", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        email: "test@mokushiken.com",
+        isEmailVerified: false,
+      });
+      databaseService.emailVerificationOtp.findFirst.mockResolvedValue({
+        id: "otp-1",
+        userId: "user-uuid-123",
+        otpHash,
+        expiresAt: new Date(Date.now() + 60000),
+      });
+
+      await expect(
+        service.verifyEmail({ email: "test@mokushiken.com", otp: "999999" }),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe("resendOtp", () => {
+    it("should resend OTP if user exists and is unverified", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        email: "test@mokushiken.com",
+        isEmailVerified: false,
+      });
+
+      const result = await service.resendOtp({ email: "test@mokushiken.com" });
+
+      expect(result.message).toContain("verification code has been sent");
+      expect(emailService.sendVerificationOtp).toHaveBeenCalled();
+    });
+
+    it("should throw BadRequestException if user is already verified", async () => {
+      databaseService.user.findUnique.mockResolvedValue({
+        id: "user-uuid-123",
+        email: "test@mokushiken.com",
+        isEmailVerified: true,
+      });
+
+      await expect(
+        service.resendOtp({ email: "test@mokushiken.com" }),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 
@@ -147,7 +326,10 @@ describe("AuthService", () => {
       });
       usersService.remove.mockResolvedValue({ id: "user-uuid-123" });
 
-      const result = await service.deleteAccount("user-uuid-123", "Password123!");
+      const result = await service.deleteAccount(
+        "user-uuid-123",
+        "Password123!",
+      );
 
       expect(databaseService.user.findUnique).toHaveBeenCalledWith({
         where: { id: "user-uuid-123" },
