@@ -4,6 +4,7 @@ import { JlptLevel } from "@prisma/client";
 import { DatabaseService } from "src/database/database.service";
 import {
   calculateDynamicLevel,
+  calculateStreaks,
   ProgressService,
 } from "./progress.service";
 
@@ -86,6 +87,76 @@ describe("ProgressService", () => {
       expect(calculateDynamicLevel(7, 10)).toBe(3);
       expect(calculateDynamicLevel(9, 10)).toBe(3);
       expect(calculateDynamicLevel(10, 10)).toBe(4);
+    });
+  });
+
+  describe("calculateStreaks", () => {
+    const ref = new Date("2026-06-15T12:00:00.000Z");
+    const todayKey = Math.floor(ref.getTime() / (24 * 60 * 60 * 1000));
+
+    it("should return 0 for empty active days", () => {
+      expect(calculateStreaks(new Set(), ref)).toEqual({
+        currentStreak: 0,
+        longestStreak: 0,
+      });
+    });
+
+    it("should calculate current streak ending today", () => {
+      const active = new Set([todayKey, todayKey - 1, todayKey - 2]);
+      expect(calculateStreaks(active, ref)).toEqual({
+        currentStreak: 3,
+        longestStreak: 3,
+      });
+    });
+
+    it("should maintain current streak if active yesterday but not yet today", () => {
+      const active = new Set([todayKey - 1, todayKey - 2]);
+      expect(calculateStreaks(active, ref)).toEqual({
+        currentStreak: 2,
+        longestStreak: 2,
+      });
+    });
+
+    it("should reset current streak to 0 if last active was 2 days ago", () => {
+      const active = new Set([todayKey - 2, todayKey - 3]);
+      expect(calculateStreaks(active, ref)).toEqual({
+        currentStreak: 0,
+        longestStreak: 2,
+      });
+    });
+
+    it("should track longest streak across multiple runs", () => {
+      const active = new Set([
+        todayKey - 10,
+        todayKey - 9,
+        todayKey - 8,
+        todayKey - 7, // run of 4
+        todayKey - 2,
+        todayKey - 1,
+        todayKey, // run of 3 (current)
+      ]);
+      expect(calculateStreaks(active, ref)).toEqual({
+        currentStreak: 3,
+        longestStreak: 4,
+      });
+    });
+  });
+
+  describe("getOverview", () => {
+    it("should count rapid-fire activity towards current streak in overview", async () => {
+      db.module.findMany.mockResolvedValue([]);
+      db.userAttempt.findMany.mockResolvedValue([]);
+
+      const today = new Date();
+      db.rapidFireLessonStat.findMany.mockResolvedValue([
+        { lastPracticed: today },
+      ]);
+
+      const overview = await service.getOverview("user-1", JlptLevel.N5);
+
+      expect(overview.activity.currentStreak).toBe(1);
+      expect(overview.activity.activeToday).toBe(true);
+      expect(overview.activity.lastActivityAt).toEqual(today);
     });
   });
 

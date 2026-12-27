@@ -28,6 +28,36 @@ export function calculateDynamicLevel(count: number, maxCount: number): number {
   return 4;
 }
 
+/**
+ * Calculates current streak and longest streak from a set of active day keys (dayKey(Date)).
+ * A streak remains active if the user was active today or yesterday.
+ */
+export function calculateStreaks(
+  activeDays: Set<number>,
+  referenceDate = new Date(),
+): { currentStreak: number; longestStreak: number } {
+  const today = dayKey(referenceDate);
+  let cursor = activeDays.has(today) ? today : today - 1;
+  let currentStreak = 0;
+  while (activeDays.has(cursor)) {
+    currentStreak++;
+    cursor--;
+  }
+
+  const sorted = [...activeDays].sort((a, b) => a - b);
+  let longestStreak = 0;
+  let run = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    run =
+      i > 0 && sorted[i] === sorted[i - 1] + 1
+        ? run + 1
+        : 1;
+    longestStreak = Math.max(longestStreak, run);
+  }
+
+  return { currentStreak, longestStreak };
+}
+
 @Injectable()
 export class ProgressService {
   constructor(private readonly db: DatabaseService) {}
@@ -233,24 +263,7 @@ export class ProgressService {
     }
 
     // Calculate streaks
-    const today = dayKey(new Date());
-    let streakCursor = activeDaysSet.has(today) ? today : today - 1;
-    let currentStreak = 0;
-    while (activeDaysSet.has(streakCursor)) {
-      currentStreak++;
-      streakCursor--;
-    }
-
-    const sortedActiveDays = [...activeDaysSet].sort((a, b) => a - b);
-    let longestStreak = 0;
-    let run = 0;
-    for (let i = 0; i < sortedActiveDays.length; i++) {
-      run =
-        i > 0 && sortedActiveDays[i] === sortedActiveDays[i - 1] + 1
-          ? run + 1
-          : 1;
-      longestStreak = Math.max(longestStreak, run);
-    }
+    const { currentStreak, longestStreak } = calculateStreaks(activeDaysSet);
 
     const activities: ActivityDayDto[] = [];
     for (const [dateStr, entry] of dayMap.entries()) {
@@ -504,15 +517,26 @@ export class ProgressService {
   }
 
   private async getActivity(userId: string, level: JlptLevel) {
-    const attempts = await this.db.userAttempt.findMany({
-      where: {
-        userId,
-        status: UserAttemptStatus.COMPLETED,
-        quiz: { jlptLevel: level },
-      },
-      select: { submittedAt: true, normalizedScore: true },
-      orderBy: { submittedAt: "desc" },
-    });
+    const [attempts, rapidFireStats] = await Promise.all([
+      this.db.userAttempt.findMany({
+        where: {
+          userId,
+          status: UserAttemptStatus.COMPLETED,
+          quiz: { jlptLevel: level },
+        },
+        select: { submittedAt: true, normalizedScore: true },
+        orderBy: { submittedAt: "desc" },
+      }),
+      this.db.rapidFireLessonStat.findMany({
+        where: {
+          userId,
+          rapidFireLesson: { jlptLevel: level },
+          lastPracticed: { not: null },
+        },
+        select: { lastPracticed: true },
+        orderBy: { lastPracticed: "desc" },
+      }),
+    ]);
 
     const days = new Set<number>();
     let scoreSum = 0;
@@ -520,25 +544,14 @@ export class ProgressService {
       if (a.submittedAt) days.add(dayKey(a.submittedAt));
       scoreSum += a.normalizedScore ?? 0;
     }
+    for (const rf of rapidFireStats) {
+      if (rf.lastPracticed) days.add(dayKey(rf.lastPracticed));
+    }
 
-    // Streak: consecutive days ending today (or yesterday, so it isn't lost
-    // until a full day is missed).
+    // Calculate streaks
+    const { currentStreak, longestStreak } = calculateStreaks(days);
+
     const today = dayKey(new Date());
-    let cursor = days.has(today) ? today : today - 1;
-    let currentStreak = 0;
-    while (days.has(cursor)) {
-      currentStreak++;
-      cursor--;
-    }
-
-    const sorted = [...days].sort((a, b) => a - b);
-    let longest = 0;
-    let run = 0;
-    for (let i = 0; i < sorted.length; i++) {
-      run = i > 0 && sorted[i] === sorted[i - 1] + 1 ? run + 1 : 1;
-      longest = Math.max(longest, run);
-    }
-
     const weekAgo = today - 6;
     const last7Days = Array.from({ length: 7 }, (_, i) => {
       const k = weekAgo + i;
@@ -550,13 +563,22 @@ export class ProgressService {
       };
     });
 
+    const latestAttemptDate = attempts[0]?.submittedAt ?? null;
+    const latestRfDate = rapidFireStats[0]?.lastPracticed ?? null;
+    const lastActivityAt =
+      latestAttemptDate && latestRfDate
+        ? latestAttemptDate > latestRfDate
+          ? latestAttemptDate
+          : latestRfDate
+        : latestAttemptDate ?? latestRfDate ?? null;
+
     return {
       quizzesCompleted: attempts.length,
       averageScore: attempts.length ? round(scoreSum / attempts.length) : 0,
       currentStreak,
-      longestStreak: longest,
+      longestStreak,
       activeToday: days.has(today),
-      lastActivityAt: attempts[0]?.submittedAt ?? null,
+      lastActivityAt,
       last7Days,
     };
   }
