@@ -1,6 +1,12 @@
-import { ApiProperty } from "@nestjs/swagger";
+import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { Type } from "class-transformer";
-import { IsArray, IsBoolean, IsString, ValidateNested } from "class-validator";
+import {
+  IsArray,
+  IsBoolean,
+  IsOptional,
+  IsString,
+  ValidateNested,
+} from "class-validator";
 
 class RapidFireAnswerDto {
   @ApiProperty({ description: "Rapid-fire word ID that was answered" })
@@ -25,4 +31,13 @@ export class SubmitRapidFireAnswersDto {
   @ValidateNested({ each: true })
   @Type(() => RapidFireAnswerDto)
   answers!: RapidFireAnswerDto[];
+
+  @ApiPropertyOptional({
+    description:
+      "When true, unmarks words submitted with isHard=false (used in explicit hard-word review). Defaults to false so normal/stopped rounds never erase existing hard words.",
+    default: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  syncHardWords?: boolean;
 }

@@ -23,6 +23,8 @@ import {
   ToggleHardWordResponseDto,
 } from "./dto/rapid-fire-word.dto";
 
+const MAX_WORDS_PAGE_SIZE = 50;
+
 @Injectable()
 export class RapidFireService {
   constructor(
@@ -33,6 +35,86 @@ export class RapidFireService {
   private cacheKey(userId: string, level: JlptLevel) {
     return `rapidfire:stats:${userId}:${level}`;
   }
+
+  parseOptionalLevel(raw?: string): JlptLevel | undefined {
+    if (!raw) return undefined;
+    const normalized = raw.toUpperCase();
+    if (!(normalized in JlptLevel)) {
+      throw new BadRequestException(`Invalid jlptLevel '${raw}'`);
+    }
+    return normalized as JlptLevel;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Entitlement Helpers (Single Source of Truth)                       */
+  /* ------------------------------------------------------------------ */
+
+  private async getUserPurchases(
+    userId?: string,
+    user?: any,
+  ): Promise<Array<{ planType: PlanType }>> {
+    if (!userId || user?.role === Role.ADMIN) return [];
+    if (Array.isArray(user?.purchases)) return user.purchases;
+    const rows = await this.databaseService.userPurchase.findMany({
+      where: { userId },
+      select: { planType: true },
+    });
+    return rows ?? [];
+  }
+
+  private hasEntitlementForLevel(
+    jlptLevel: JlptLevel,
+    purchases: Array<{ planType: PlanType }>,
+    role?: Role,
+  ): boolean {
+    if (role === Role.ADMIN) return true;
+    if (jlptLevel === JlptLevel.N5) {
+      return purchases.some(
+        (p) =>
+          p.planType === PlanType.RAPID_FIRE_N5 ||
+          p.planType === PlanType.N5_RAPID_FIRE_BUNDLE,
+      );
+    }
+    if (jlptLevel === JlptLevel.N4) {
+      return purchases.some(
+        (p) =>
+          p.planType === PlanType.RAPID_FIRE_N4 ||
+          p.planType === PlanType.N4_RAPID_FIRE_BUNDLE,
+      );
+    }
+    return false;
+  }
+
+  async checkUserLessonAccess(
+    lesson: { isPremium: boolean; jlptLevel: JlptLevel },
+    userId?: string,
+    user?: any,
+  ): Promise<boolean> {
+    if (!lesson.isPremium) return true;
+    if (!userId) return false;
+    if (user?.role === Role.ADMIN) return true;
+
+    const purchases = await this.getUserPurchases(userId, user);
+    return this.hasEntitlementForLevel(lesson.jlptLevel, purchases, user?.role);
+  }
+
+  private async assertUserLessonAccess(
+    lesson: { title: string; isPremium: boolean; jlptLevel: JlptLevel },
+    userId?: string,
+    user?: any,
+    actionVerb = "practice",
+  ): Promise<void> {
+    const hasAccess = await this.checkUserLessonAccess(lesson, userId, user);
+    if (!hasAccess) {
+      throw new ForbiddenException(
+        `Rapid-Fire lesson '${lesson.title}' is locked. Please unlock the Rapid Fire ${lesson.jlptLevel} plan or bundle to ${actionVerb}.`,
+      );
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Stats & Session Endpoints (Compact Payloads)                       */
+  /* ------------------------------------------------------------------ */
 
   async getCombinedStats(userId: string, jlptLevel?: JlptLevel) {
     const level = jlptLevel ?? JlptLevel.N5;
@@ -56,32 +138,35 @@ export class RapidFireService {
       }),
     ]);
 
-    const stats = await this.databaseService.rapidFireLessonStat.findMany({
-      where: { overallStatId: overall.id },
-    });
+    const lessonIds = lessons.map((l) => l.id);
 
-    // compute hard-word counts per lesson dynamically and collect hard words
-    const lessonIds = lessons.map((l: any) => l.id);
-    const hardMarks = await this.databaseService.hardWord.findMany({
-      where: {
-        userId,
-        rapidFireWord: { rapidFireLessonId: { in: lessonIds } },
-      },
-      include: { rapidFireWord: true },
-    });
+    // Fetch only counts/IDs instead of full word objects to keep payload compact
+    const [stats, hardMarks] = await Promise.all([
+      this.databaseService.rapidFireLessonStat.findMany({
+        where: { overallStatId: overall.id },
+      }),
+      lessonIds.length > 0
+        ? this.databaseService.hardWord.findMany({
+            where: {
+              userId,
+              rapidFireWord: { rapidFireLessonId: { in: lessonIds } },
+            },
+            select: {
+              rapidFireWord: { select: { rapidFireLessonId: true } },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
 
+    const statByLessonId = new Map(stats.map((s) => [s.rapidFireLessonId, s]));
     const hardCountByLesson: Record<string, number> = {};
-    const hardWordsByLesson: Record<string, any[]> = {};
     for (const hm of hardMarks) {
-      const w = hm.rapidFireWord;
-      const lid = w.rapidFireLessonId;
+      const lid = hm.rapidFireWord.rapidFireLessonId;
       hardCountByLesson[lid] = (hardCountByLesson[lid] ?? 0) + 1;
-      hardWordsByLesson[lid] = hardWordsByLesson[lid] ?? [];
-      hardWordsByLesson[lid].push(w);
     }
 
-    const lessonDtos: RapidFireLessonStatDto[] = lessons.map((lesson: any) => {
-      const stat = stats.find((s: any) => s.rapidFireLessonId === lesson.id);
+    const lessonDtos: RapidFireLessonStatDto[] = lessons.map((lesson) => {
+      const stat = statByLessonId.get(lesson.id);
       return {
         lessonId: lesson.id,
         lessonNumber: lesson.lessonNumber,
@@ -90,9 +175,6 @@ export class RapidFireService {
         totalWords: lesson._count.words,
         masteryRate: stat?.masteryRate ?? 0,
         hardWordCount: hardCountByLesson[lesson.id] ?? 0,
-        hardWords: (hardWordsByLesson[lesson.id] ?? []).map((w: any) =>
-          this.mapWordToDto(w, true),
-        ),
         totalAnswers: stat?.totalAnswers ?? 0,
         totalCorrect: stat?.totalCorrect ?? 0,
         lastPracticed: stat?.lastPracticed
@@ -101,16 +183,24 @@ export class RapidFireService {
       };
     });
 
+    const overallDto = this.mapOverallStatToDto(
+      {
+        ...overall,
+        totalLessons: lessons.length || overall.totalLessons,
+        totalHardWords: hardMarks.length,
+      },
+      lessonDtos,
+    );
+
     const result = {
-      overall: this.mapOverallStatToDto(overall),
+      overall: overallDto,
       lessons: lessonDtos,
     };
 
-    await this.cache.set(cacheKey, result, 30); // 30s TTL
+    await this.cache.set(cacheKey, result, 30);
     return result;
   }
 
-  // Kept for any existing callers; delegates to the shared combined-fetch path where possible.
   async getOverallStats(
     userId: string,
     jlptLevel?: JlptLevel,
@@ -146,116 +236,53 @@ export class RapidFireService {
       );
     }
 
-    // Access control: if lesson is premium and user is not admin, verify plan purchase
-    if (rapidFireLesson.isPremium && user?.role !== Role.ADMIN) {
-      const userPurchases =
-        user?.purchases ||
-        (await this.databaseService.userPurchase.findMany({
-          where: { userId },
-          select: { planType: true },
-        }));
-
-      const hasAccess =
-        (rapidFireLesson.jlptLevel === JlptLevel.N5 &&
-          userPurchases.some(
-            (p: any) =>
-              p.planType === PlanType.RAPID_FIRE_N5 ||
-              p.planType === PlanType.N5_RAPID_FIRE_BUNDLE,
-          )) ||
-        (rapidFireLesson.jlptLevel === JlptLevel.N4 &&
-          userPurchases.some(
-            (p: any) =>
-              p.planType === PlanType.RAPID_FIRE_N4 ||
-              p.planType === PlanType.N4_RAPID_FIRE_BUNDLE,
-          ));
-
-      if (!hasAccess) {
-        throw new ForbiddenException(
-          `Rapid-Fire lesson '${rapidFireLesson.title}' is locked. Please unlock the Rapid Fire ${rapidFireLesson.jlptLevel} plan or bundle to practice.`,
-        );
-      }
-    }
+    await this.assertUserLessonAccess(rapidFireLesson, userId, user, "practice");
 
     const overallStat = await this.getOrCreateOverallStat(
       userId,
       rapidFireLesson.jlptLevel,
     );
-    const lessonStat = await this.getOrCreateLessonStat(
-      overallStat.id,
-      overallStat.userId,
-      rapidFireLesson.id,
-      rapidFireLesson.lessonNumber,
-      rapidFireLesson.words.length,
-    );
+    const [lessonStat, hardMarks] = await Promise.all([
+      this.getOrCreateLessonStat(
+        overallStat.id,
+        overallStat.userId,
+        rapidFireLesson.id,
+        rapidFireLesson.lessonNumber,
+        rapidFireLesson.words.length,
+      ),
+      this.databaseService.hardWord.findMany({
+        where: {
+          userId,
+          rapidFireWord: { rapidFireLessonId: rapidFireLesson.id },
+        },
+        select: { rapidFireWordId: true },
+      }),
+    ]);
 
-    // fetch user's hard-word marks for this lesson
-    const hardMarks = await this.databaseService.hardWord.findMany({
-      where: {
-        userId,
-        rapidFireWord: { rapidFireLessonId: rapidFireLesson.id },
-      },
-      include: { rapidFireWord: true },
-    });
-    const hardIds = new Set(hardMarks.map((h: any) => h.rapidFireWordId));
-    const hardWordsDto = rapidFireLesson.words
-      .filter((w: any) => hardIds.has(w.id))
-      .map((w: any) => this.mapWordToDto(w, true));
+    const hardIds = new Set(hardMarks.map((h) => h.rapidFireWordId));
 
+    // Words carry `isHard: boolean`, so we don't duplicate full word objects inside lessonStat.hardWords
     return {
       lessonId: rapidFireLesson.id,
       lessonTitle: rapidFireLesson.title,
       lessonNumber: rapidFireLesson.lessonNumber,
       isPremium: rapidFireLesson.isPremium,
       jlptLevel: rapidFireLesson.jlptLevel,
-      words: rapidFireLesson.words.map((word: any) =>
+      words: rapidFireLesson.words.map((word) =>
         this.mapWordToDto(word, hardIds.has(word.id)),
       ),
       lessonStat: this.mapLessonStatToDto(
         { ...lessonStat, rapidFireLesson },
-        hardMarks.length,
-        hardWordsDto,
+        hardIds.size,
+        Array.from(hardIds),
       ),
       overallStat: this.mapOverallStatToDto(overallStat),
     };
   }
 
-  async checkUserLessonAccess(
-    lesson: { isPremium: boolean; jlptLevel: JlptLevel },
-    userId?: string,
-    user?: any,
-  ): Promise<boolean> {
-    if (!lesson.isPremium) {
-      return true;
-    }
-    if (!userId) {
-      return false;
-    }
-    if (user?.role === Role.ADMIN) {
-      return true;
-    }
-
-    const userPurchases =
-      user?.purchases ||
-      (await this.databaseService.userPurchase.findMany({
-        where: { userId },
-        select: { planType: true },
-      }));
-
-    return (
-      (lesson.jlptLevel === JlptLevel.N5 &&
-        userPurchases.some(
-          (p: any) =>
-            p.planType === PlanType.RAPID_FIRE_N5 ||
-            p.planType === PlanType.N5_RAPID_FIRE_BUNDLE,
-        )) ||
-      (lesson.jlptLevel === JlptLevel.N4 &&
-        userPurchases.some(
-          (p: any) =>
-            p.planType === PlanType.RAPID_FIRE_N4 ||
-            p.planType === PlanType.N4_RAPID_FIRE_BUNDLE,
-        ))
-    );
-  }
+  /* ------------------------------------------------------------------ */
+  /* Catalog & Search Endpoints                                         */
+  /* ------------------------------------------------------------------ */
 
   async getAllLessons(
     query?: QueryRapidFireLessonsDto,
@@ -270,39 +297,25 @@ export class RapidFireService {
       where.isPremium = query.isPremium;
     }
 
-    const lessons = await this.databaseService.rapidFireLesson.findMany({
-      where,
-      orderBy: [{ jlptLevel: "asc" }, { lessonNumber: "asc" }],
-      include: {
-        _count: { select: { words: true } },
-      },
-    });
-
-    let userPurchases: any[] = [];
-    if (userId && user?.role !== Role.ADMIN) {
-      userPurchases =
-        user?.purchases ||
-        (await this.databaseService.userPurchase.findMany({
-          where: { userId },
-          select: { planType: true },
-        }));
-    }
+    const [lessons, userPurchases] = await Promise.all([
+      this.databaseService.rapidFireLesson.findMany({
+        where,
+        orderBy: [{ jlptLevel: "asc" }, { lessonNumber: "asc" }],
+        include: {
+          _count: { select: { words: true } },
+        },
+      }),
+      this.getUserPurchases(userId, user),
+    ]);
 
     return lessons.map((lesson) => {
       const isUnlocked =
         !lesson.isPremium ||
-        user?.role === Role.ADMIN ||
-        (lesson.jlptLevel === JlptLevel.N5 &&
-          userPurchases.some(
-            (p: any) =>
-              p.planType === PlanType.RAPID_FIRE_N5 ||
-              p.planType === PlanType.N5_RAPID_FIRE_BUNDLE,
-          )) ||
-        (lesson.jlptLevel === JlptLevel.N4 &&
-          userPurchases.some(
-            (p: any) =>
-              p.planType === PlanType.RAPID_FIRE_N4 ||
-              p.planType === PlanType.N4_RAPID_FIRE_BUNDLE,
+        (!!userId &&
+          this.hasEntitlementForLevel(
+            lesson.jlptLevel,
+            userPurchases,
+            user?.role,
           ));
 
       return {
@@ -312,7 +325,7 @@ export class RapidFireService {
         jlptLevel: lesson.jlptLevel,
         isPremium: lesson.isPremium,
         wordCount: lesson._count.words,
-        isUnlocked: userId ? isUnlocked : !lesson.isPremium,
+        isUnlocked,
       };
     });
   }
@@ -365,17 +378,12 @@ export class RapidFireService {
       );
     }
 
-    const hasAccess = await this.checkUserLessonAccess(
+    await this.assertUserLessonAccess(
       rapidFireLesson,
       userId,
       user,
+      "view words",
     );
-
-    if (!hasAccess) {
-      throw new ForbiddenException(
-        `Rapid-Fire lesson '${rapidFireLesson.title}' is locked. Please unlock the Rapid Fire ${rapidFireLesson.jlptLevel} plan or bundle to view words.`,
-      );
-    }
 
     let hardIds = new Set<string>();
     if (userId) {
@@ -386,10 +394,10 @@ export class RapidFireService {
         },
         select: { rapidFireWordId: true },
       });
-      hardIds = new Set(hardMarks.map((h: any) => h.rapidFireWordId));
+      hardIds = new Set(hardMarks.map((h) => h.rapidFireWordId));
     }
 
-    return rapidFireLesson.words.map((word: any) =>
+    return rapidFireLesson.words.map((word) =>
       this.mapWordToDto(word, hardIds.has(word.id)),
     );
   }
@@ -397,6 +405,7 @@ export class RapidFireService {
   async getWordById(
     wordId: string,
     userId?: string,
+    user?: any,
   ): Promise<RapidFireWordDetailDto> {
     const word = await this.databaseService.rapidFireWord.findUnique({
       where: { id: wordId },
@@ -407,6 +416,16 @@ export class RapidFireService {
 
     if (!word) {
       throw new NotFoundException(`Word with id '${wordId}' not found`);
+    }
+
+    // Enforce premium access control so locked words cannot be fetched directly
+    if (word.rapidFireLesson) {
+      await this.assertUserLessonAccess(
+        word.rapidFireLesson,
+        userId,
+        user,
+        "view this word",
+      );
     }
 
     let isHard = false;
@@ -440,14 +459,41 @@ export class RapidFireService {
   async searchWords(
     query: QueryRapidFireWordsDto,
     userId?: string,
+    user?: any,
   ): Promise<{ total: number; words: RapidFireWordDetailDto[] }> {
-    const { jlptLevel, lessonNumber, search, skip = 0, take = 50 } = query;
+    const { jlptLevel, lessonNumber, search, skip = 0 } = query;
+    const take = Math.min(Math.max(query.take ?? 50, 1), MAX_WORDS_PAGE_SIZE);
+
+    const purchases = await this.getUserPurchases(userId, user);
+    const isAdmin = user?.role === Role.ADMIN;
+
+    // Build entitlement-safe lesson filter so unentitled users never see premium words
+    const lessonWhere: any = {};
+    if (jlptLevel) lessonWhere.jlptLevel = jlptLevel;
+    if (lessonNumber) lessonWhere.lessonNumber = lessonNumber;
+
+    if (!isAdmin) {
+      const unlockedLevels: JlptLevel[] = [];
+      if (this.hasEntitlementForLevel(JlptLevel.N5, purchases, user?.role)) {
+        unlockedLevels.push(JlptLevel.N5);
+      }
+      if (this.hasEntitlementForLevel(JlptLevel.N4, purchases, user?.role)) {
+        unlockedLevels.push(JlptLevel.N4);
+      }
+
+      if (unlockedLevels.length === 0) {
+        lessonWhere.isPremium = false;
+      } else {
+        lessonWhere.OR = [
+          { isPremium: false },
+          { jlptLevel: { in: unlockedLevels } },
+        ];
+      }
+    }
 
     const where: any = {};
-    if (jlptLevel || lessonNumber) {
-      where.rapidFireLesson = {};
-      if (jlptLevel) where.rapidFireLesson.jlptLevel = jlptLevel;
-      if (lessonNumber) where.rapidFireLesson.lessonNumber = lessonNumber;
+    if (Object.keys(lessonWhere).length > 0) {
+      where.rapidFireLesson = lessonWhere;
     }
 
     if (search) {
@@ -463,21 +509,28 @@ export class RapidFireService {
       this.databaseService.rapidFireWord.count({ where }),
       this.databaseService.rapidFireWord.findMany({
         where,
-        skip,
+        skip: Math.max(skip, 0),
         take,
         orderBy: [
           { rapidFireLesson: { lessonNumber: "asc" } },
           { word: "asc" },
         ],
         include: {
-          rapidFireLesson: true,
+          rapidFireLesson: {
+            select: {
+              title: true,
+              lessonNumber: true,
+              jlptLevel: true,
+              isPremium: true,
+            },
+          },
         },
       }),
     ]);
 
     let hardIds = new Set<string>();
     if (userId && words.length > 0) {
-      const wordIds = words.map((w: any) => w.id);
+      const wordIds = words.map((w) => w.id);
       const marks = await this.databaseService.hardWord.findMany({
         where: {
           userId,
@@ -485,12 +538,12 @@ export class RapidFireService {
         },
         select: { rapidFireWordId: true },
       });
-      hardIds = new Set(marks.map((m: any) => m.rapidFireWordId));
+      hardIds = new Set(marks.map((m) => m.rapidFireWordId));
     }
 
     return {
       total,
-      words: words.map((w: any) => ({
+      words: words.map((w) => ({
         id: w.id,
         word: w.word,
         reading: w.reading,
@@ -505,6 +558,10 @@ export class RapidFireService {
       })),
     };
   }
+
+  /* ------------------------------------------------------------------ */
+  /* Hard Words Management                                              */
+  /* ------------------------------------------------------------------ */
 
   async getUserHardWords(
     userId: string,
@@ -523,7 +580,14 @@ export class RapidFireService {
       include: {
         rapidFireWord: {
           include: {
-            rapidFireLesson: true,
+            rapidFireLesson: {
+              select: {
+                title: true,
+                lessonNumber: true,
+                jlptLevel: true,
+                isPremium: true,
+              },
+            },
           },
         },
       },
@@ -531,7 +595,7 @@ export class RapidFireService {
 
     return {
       total: hardMarks.length,
-      hardWords: hardMarks.map((hm: any) => {
+      hardWords: hardMarks.map((hm) => {
         const w = hm.rapidFireWord;
         return {
           id: w.id,
@@ -550,13 +614,34 @@ export class RapidFireService {
     };
   }
 
+  private async syncOverallHardWordCount(
+    userId: string,
+    jlptLevel: JlptLevel,
+  ): Promise<number> {
+    const totalHardCount = await this.databaseService.hardWord.count({
+      where: {
+        userId,
+        rapidFireWord: { rapidFireLesson: { jlptLevel } },
+      },
+    });
+
+    await this.databaseService.rapidFireOverallStat.upsert({
+      where: { userId_jlptLevel: { userId, jlptLevel } },
+      create: { userId, jlptLevel, totalHardWords: totalHardCount },
+      update: { totalHardWords: totalHardCount },
+    });
+
+    await this.cache.delete(this.cacheKey(userId, jlptLevel));
+    return totalHardCount;
+  }
+
   async toggleHardWord(
     userId: string,
     wordId: string,
   ): Promise<ToggleHardWordResponseDto> {
     const word = await this.databaseService.rapidFireWord.findUnique({
       where: { id: wordId },
-      include: { rapidFireLesson: true },
+      include: { rapidFireLesson: { select: { jlptLevel: true } } },
     });
 
     if (!word) {
@@ -564,12 +649,7 @@ export class RapidFireService {
     }
 
     const existing = await this.databaseService.hardWord.findUnique({
-      where: {
-        userId_rapidFireWordId: {
-          userId,
-          rapidFireWordId: wordId,
-        },
-      },
+      where: { userId_rapidFireWordId: { userId, rapidFireWordId: wordId } },
     });
 
     let isHard: boolean;
@@ -580,46 +660,18 @@ export class RapidFireService {
       isHard = false;
     } else {
       await this.databaseService.hardWord.create({
-        data: {
-          userId,
-          rapidFireWordId: wordId,
-        },
+        data: { userId, rapidFireWordId: wordId },
       });
       isHard = true;
     }
 
     const jlptLevel = word.rapidFireLesson?.jlptLevel || JlptLevel.N5;
-    const totalHardCount = await this.databaseService.hardWord.count({
-      where: {
-        userId,
-        rapidFireWord: { rapidFireLesson: { jlptLevel } },
-      },
-    });
+    const totalHardWords = await this.syncOverallHardWordCount(
+      userId,
+      jlptLevel,
+    );
 
-    await this.databaseService.rapidFireOverallStat.upsert({
-      where: {
-        userId_jlptLevel: {
-          userId,
-          jlptLevel,
-        },
-      },
-      create: {
-        userId,
-        jlptLevel,
-        totalHardWords: totalHardCount,
-      },
-      update: {
-        totalHardWords: totalHardCount,
-      },
-    });
-
-    await this.cache.delete(this.cacheKey(userId, jlptLevel));
-
-    return {
-      wordId,
-      isHard,
-      totalHardWords: totalHardCount,
-    };
+    return { wordId, isHard, totalHardWords };
   }
 
   async markHardWord(
@@ -628,7 +680,7 @@ export class RapidFireService {
   ): Promise<ToggleHardWordResponseDto> {
     const word = await this.databaseService.rapidFireWord.findUnique({
       where: { id: wordId },
-      include: { rapidFireLesson: true },
+      include: { rapidFireLesson: { select: { jlptLevel: true } } },
     });
 
     if (!word) {
@@ -636,55 +688,22 @@ export class RapidFireService {
     }
 
     const existing = await this.databaseService.hardWord.findUnique({
-      where: {
-        userId_rapidFireWordId: {
-          userId,
-          rapidFireWordId: wordId,
-        },
-      },
+      where: { userId_rapidFireWordId: { userId, rapidFireWordId: wordId } },
     });
 
     if (!existing) {
       await this.databaseService.hardWord.create({
-        data: {
-          userId,
-          rapidFireWordId: wordId,
-        },
+        data: { userId, rapidFireWordId: wordId },
       });
     }
 
     const jlptLevel = word.rapidFireLesson?.jlptLevel || JlptLevel.N5;
-    const totalHardCount = await this.databaseService.hardWord.count({
-      where: {
-        userId,
-        rapidFireWord: { rapidFireLesson: { jlptLevel } },
-      },
-    });
+    const totalHardWords = await this.syncOverallHardWordCount(
+      userId,
+      jlptLevel,
+    );
 
-    await this.databaseService.rapidFireOverallStat.upsert({
-      where: {
-        userId_jlptLevel: {
-          userId,
-          jlptLevel,
-        },
-      },
-      create: {
-        userId,
-        jlptLevel,
-        totalHardWords: totalHardCount,
-      },
-      update: {
-        totalHardWords: totalHardCount,
-      },
-    });
-
-    await this.cache.delete(this.cacheKey(userId, jlptLevel));
-
-    return {
-      wordId,
-      isHard: true,
-      totalHardWords: totalHardCount,
-    };
+    return { wordId, isHard: true, totalHardWords };
   }
 
   async unmarkHardWord(
@@ -693,7 +712,7 @@ export class RapidFireService {
   ): Promise<ToggleHardWordResponseDto> {
     const word = await this.databaseService.rapidFireWord.findUnique({
       where: { id: wordId },
-      include: { rapidFireLesson: true },
+      include: { rapidFireLesson: { select: { jlptLevel: true } } },
     });
 
     if (!word) {
@@ -701,12 +720,7 @@ export class RapidFireService {
     }
 
     const existing = await this.databaseService.hardWord.findUnique({
-      where: {
-        userId_rapidFireWordId: {
-          userId,
-          rapidFireWordId: wordId,
-        },
-      },
+      where: { userId_rapidFireWordId: { userId, rapidFireWordId: wordId } },
     });
 
     if (existing) {
@@ -716,38 +730,17 @@ export class RapidFireService {
     }
 
     const jlptLevel = word.rapidFireLesson?.jlptLevel || JlptLevel.N5;
-    const totalHardCount = await this.databaseService.hardWord.count({
-      where: {
-        userId,
-        rapidFireWord: { rapidFireLesson: { jlptLevel } },
-      },
-    });
+    const totalHardWords = await this.syncOverallHardWordCount(
+      userId,
+      jlptLevel,
+    );
 
-    await this.databaseService.rapidFireOverallStat.upsert({
-      where: {
-        userId_jlptLevel: {
-          userId,
-          jlptLevel,
-        },
-      },
-      create: {
-        userId,
-        jlptLevel,
-        totalHardWords: totalHardCount,
-      },
-      update: {
-        totalHardWords: totalHardCount,
-      },
-    });
-
-    await this.cache.delete(this.cacheKey(userId, jlptLevel));
-
-    return {
-      wordId,
-      isHard: false,
-      totalHardWords: totalHardCount,
-    };
+    return { wordId, isHard: false, totalHardWords };
   }
+
+  /* ------------------------------------------------------------------ */
+  /* Submit Rapid-Fire Round (Atomic & Non-Destructive)                 */
+  /* ------------------------------------------------------------------ */
 
   async submitAnswers(
     userId: string,
@@ -767,7 +760,7 @@ export class RapidFireService {
     const rapidFireLesson =
       await this.databaseService.rapidFireLesson.findUnique({
         where: { id: lessonId },
-        include: { words: true },
+        include: { words: { select: { id: true } } },
       });
 
     if (!rapidFireLesson) {
@@ -776,43 +769,10 @@ export class RapidFireService {
       );
     }
 
-    // Access control: if lesson is premium and user is not admin, verify plan purchase
-    if (rapidFireLesson.isPremium && user?.role !== Role.ADMIN) {
-      const userPurchases =
-        user?.purchases ||
-        (await this.databaseService.userPurchase.findMany({
-          where: { userId },
-          select: { planType: true },
-        }));
+    await this.assertUserLessonAccess(rapidFireLesson, userId, user, "practice");
 
-      const hasAccess =
-        (rapidFireLesson.jlptLevel === JlptLevel.N5 &&
-          userPurchases.some(
-            (p: any) =>
-              p.planType === PlanType.RAPID_FIRE_N5 ||
-              p.planType === PlanType.N5_RAPID_FIRE_BUNDLE,
-          )) ||
-        (rapidFireLesson.jlptLevel === JlptLevel.N4 &&
-          userPurchases.some(
-            (p: any) =>
-              p.planType === PlanType.RAPID_FIRE_N4 ||
-              p.planType === PlanType.N4_RAPID_FIRE_BUNDLE,
-          ));
-
-      if (!hasAccess) {
-        throw new ForbiddenException(
-          `Rapid-Fire lesson '${rapidFireLesson.title}' is locked. Please unlock the Rapid Fire ${rapidFireLesson.jlptLevel} plan or bundle to practice.`,
-        );
-      }
-    }
-
-    const validWordIds = new Set(
-      rapidFireLesson.words.map((word: any) => word.id),
-    );
-    const invalidAnswer = dto.answers.find(
-      (answer) => !validWordIds.has(answer.wordId),
-    );
-
+    const validWordIds = new Set(rapidFireLesson.words.map((w) => w.id));
+    const invalidAnswer = dto.answers.find((a) => !validWordIds.has(a.wordId));
     if (invalidAnswer) {
       throw new NotFoundException(
         `Rapid-fire word '${invalidAnswer.wordId}' does not belong to lesson '${lessonId}'`,
@@ -832,34 +792,16 @@ export class RapidFireService {
     );
 
     const totalAnswers = dto.answers.length;
-    const totalCorrect = dto.answers.filter(
-      (answer) => answer.isCorrect,
-    ).length;
-    const submittedHardWordIds = dto.answers
-      .filter((a) => a.isHard)
-      .map((a) => a.wordId);
-
-    // fetch existing hard-word marks for these submitted words
-    const existingHardMarks = await this.databaseService.hardWord.findMany({
-      where: {
-        userId,
-        rapidFireWordId: { in: dto.answers.map((a) => a.wordId) },
-      },
-    });
-    const existingSet = new Set(
-      existingHardMarks.map((h) => h.rapidFireWordId),
-    );
+    const totalCorrect = dto.answers.filter((a) => a.isCorrect).length;
 
     const toCreate = dto.answers
-      .filter((a) => a.isHard && !existingSet.has(a.wordId))
+      .filter((a) => a.isHard)
       .map((a) => ({ userId, rapidFireWordId: a.wordId }));
-    const toDelete = existingHardMarks.filter((h) => {
-      const dtoEntry = dto.answers.find((a) => a.wordId === h.rapidFireWordId);
-      return !dtoEntry || !dtoEntry.isHard;
-    });
 
-    const hardWordCount = submittedHardWordIds.length;
-    const deltaHard = toCreate.length - toDelete.length;
+    // Only remove existing hard words if caller explicitly requests syncHardWords=true
+    const unmarkWordIds = dto.syncHardWords
+      ? dto.answers.filter((a) => !a.isHard).map((a) => a.wordId)
+      : [];
 
     const updatedLessonTotalAnswers = lessonStat.totalAnswers + totalAnswers;
     const updatedLessonTotalCorrect = lessonStat.totalCorrect + totalCorrect;
@@ -874,6 +816,7 @@ export class RapidFireService {
       (l: any) => l.id,
     );
     const shouldConnect = !existingLessonIds.includes(rapidFireLesson.id);
+
     const updatedOverallTotalAnswers = overallStat.totalAnswers + totalAnswers;
     const updatedOverallTotalCorrect = overallStat.totalCorrect + totalCorrect;
     const updatedOverallMasteryRate =
@@ -911,54 +854,206 @@ export class RapidFireService {
             ...(shouldConnect
               ? { lessonsPracticed: { connect: { id: rapidFireLesson.id } } }
               : {}),
-            ...(deltaHard > 0
-              ? { totalHardWords: { increment: deltaHard } }
-              : {}),
-            ...(deltaHard < 0
-              ? { totalHardWords: { decrement: Math.abs(deltaHard) } }
-              : {}),
             totalAnswers: { increment: totalAnswers },
             totalCorrect: { increment: totalCorrect },
             masteryRate: updatedOverallMasteryRate,
           },
+          // Crucial: include lessonsPracticed so frontend LessonMap never resets!
+          include: { lessonsPracticed: true },
         }),
-        // create new hard-word marks
         ...(toCreate.length
-          ? [this.databaseService.hardWord.createMany({ data: toCreate })]
+          ? [
+              this.databaseService.hardWord.createMany({
+                data: toCreate,
+                skipDuplicates: true,
+              }),
+            ]
           : []),
-        // remove unmarked hard-word entries
-        ...(toDelete.length
+        ...(unmarkWordIds.length
           ? [
               this.databaseService.hardWord.deleteMany({
-                where: { id: { in: toDelete.map((d) => d.id) } },
+                where: {
+                  userId,
+                  rapidFireWordId: { in: unmarkWordIds },
+                },
               }),
             ]
           : []),
       ]);
 
-    await this.cache.delete(this.cacheKey(userId, rapidFireLesson.jlptLevel));
+    // Recompute exact hard word counts (eliminates drift/races)
+    const [exactTotalHardWords, updatedLessonHardMarks] = await Promise.all([
+      this.syncOverallHardWordCount(userId, rapidFireLesson.jlptLevel),
+      this.databaseService.hardWord.findMany({
+        where: {
+          userId,
+          rapidFireWord: { rapidFireLessonId: rapidFireLesson.id },
+        },
+        select: { rapidFireWordId: true },
+      }),
+    ]);
 
-    // fetch updated hard-word marks for this lesson for the user
-    const updatedHardMarks = await this.databaseService.hardWord.findMany({
-      where: {
-        userId,
-        rapidFireWord: { rapidFireLessonId: rapidFireLesson.id },
-      },
-      include: { rapidFireWord: true },
-    });
-    const updatedHardWords = (updatedHardMarks ?? []).map(
-      (h: any) => h.rapidFireWord,
+    const updatedHardWordIds = updatedLessonHardMarks.map(
+      (h) => h.rapidFireWordId,
     );
 
     return {
       updatedLesson: this.mapLessonStatToDto(
         { ...updatedLessonStat, rapidFireLesson },
-        updatedHardWords.length,
-        updatedHardWords,
+        updatedHardWordIds.length,
+        updatedHardWordIds,
+      ),
+      updatedOverall: this.mapOverallStatToDto({
+        ...updatedOverallStat,
+        totalHardWords: exactTotalHardWords,
+      }),
+    };
+  }
+
+  async clearLessonProgress(
+    userId: string,
+    lessonId: string,
+  ): Promise<SubmitRapidFireAnswersResponseDto> {
+    const rapidFireLesson =
+      await this.databaseService.rapidFireLesson.findUnique({
+        where: { id: lessonId },
+        include: { words: { select: { id: true } } },
+      });
+
+    if (!rapidFireLesson) {
+      throw new NotFoundException(
+        `Rapid-fire lesson for id '${lessonId}' not found`,
+      );
+    }
+
+    const overallStat = await this.getOrCreateOverallStat(
+      userId,
+      rapidFireLesson.jlptLevel,
+    );
+
+    const wordIds = rapidFireLesson.words.map((w) => w.id);
+
+    // 1. Delete hard words for this lesson & reset lesson stat if it exists
+    await this.databaseService.$transaction([
+      ...(wordIds.length > 0
+        ? [
+            this.databaseService.hardWord.deleteMany({
+              where: {
+                userId,
+                rapidFireWordId: { in: wordIds },
+              },
+            }),
+          ]
+        : []),
+      this.databaseService.rapidFireLessonStat.upsert({
+        where: {
+          overallStatId_rapidFireLessonId: {
+            overallStatId: overallStat.id,
+            rapidFireLessonId: rapidFireLesson.id,
+          },
+        },
+        create: {
+          overallStatId: overallStat.id,
+          rapidFireLessonId: rapidFireLesson.id,
+          userId,
+          lessonNumber: rapidFireLesson.lessonNumber,
+          totalWords: rapidFireLesson.words.length,
+          masteryRate: 0,
+          totalAnswers: 0,
+          totalCorrect: 0,
+          lastPracticed: null,
+        },
+        update: {
+          totalWords: rapidFireLesson.words.length,
+          masteryRate: 0,
+          totalAnswers: 0,
+          totalCorrect: 0,
+          lastPracticed: null,
+        },
+      }),
+    ]);
+
+    // 2. Recalculate overall stats from remaining lesson stats & hard words
+    const [remainingLessonStats, exactTotalHardWords, totalLessonsInLevel] =
+      await Promise.all([
+        this.databaseService.rapidFireLessonStat.findMany({
+          where: { overallStatId: overallStat.id },
+        }),
+        this.databaseService.hardWord.count({
+          where: {
+            userId,
+            rapidFireWord: {
+              rapidFireLesson: { jlptLevel: rapidFireLesson.jlptLevel },
+            },
+          },
+        }),
+        this.databaseService.rapidFireLesson.count({
+          where: { jlptLevel: rapidFireLesson.jlptLevel },
+        }),
+      ]);
+
+    const totalAnswers = remainingLessonStats.reduce(
+      (sum, s) => sum + s.totalAnswers,
+      0,
+    );
+    const totalCorrect = remainingLessonStats.reduce(
+      (sum, s) => sum + s.totalCorrect,
+      0,
+    );
+    const overallMasteryRate =
+      totalAnswers > 0 ? Math.round((totalCorrect / totalAnswers) * 100) : 0;
+
+    const wasConnected = (overallStat.lessonsPracticed ?? []).some(
+      (l: any) => l.id === rapidFireLesson.id,
+    );
+
+    const updatedOverallStat =
+      await this.databaseService.rapidFireOverallStat.update({
+        where: {
+          userId_jlptLevel: {
+            userId,
+            jlptLevel: rapidFireLesson.jlptLevel,
+          },
+        },
+        data: {
+          ...(wasConnected
+            ? {
+                lessonsPracticed: { disconnect: { id: rapidFireLesson.id } },
+              }
+            : {}),
+          totalHardWords: exactTotalHardWords,
+          totalLessons: totalLessonsInLevel || overallStat.totalLessons,
+          totalAnswers,
+          totalCorrect,
+          masteryRate: overallMasteryRate,
+        },
+        include: { lessonsPracticed: true },
+      });
+
+    await this.cache.delete(this.cacheKey(userId, rapidFireLesson.jlptLevel));
+
+    return {
+      updatedLesson: this.mapLessonStatToDto(
+        {
+          rapidFireLessonId: rapidFireLesson.id,
+          rapidFireLesson,
+          lessonNumber: rapidFireLesson.lessonNumber,
+          totalWords: rapidFireLesson.words.length,
+          masteryRate: 0,
+          totalAnswers: 0,
+          totalCorrect: 0,
+          lastPracticed: null,
+        },
+        0,
+        [],
       ),
       updatedOverall: this.mapOverallStatToDto(updatedOverallStat),
     };
   }
+
+  /* ------------------------------------------------------------------ */
+  /* Private Upsert & DTO Mappers                                       */
+  /* ------------------------------------------------------------------ */
 
   private async getOrCreateOverallStat(userId: string, jlptLevel: JlptLevel) {
     return this.databaseService.rapidFireOverallStat.upsert({
@@ -1002,9 +1097,25 @@ export class RapidFireService {
     });
   }
 
-  private mapOverallStatToDto(overallStat: any): OverallStatsDto {
+  private mapOverallStatToDto(
+    overallStat: any,
+    lessonDtos?: RapidFireLessonStatDto[],
+  ): OverallStatsDto {
+    const practicedFromRelation: number[] = (
+      overallStat.lessonsPracticed ?? []
+    ).map((l: any) => l.lessonNumber);
+
+    const practicedFromLessons: number[] = (lessonDtos ?? [])
+      .filter((l) => l.totalAnswers > 0 || !!l.lastPracticed)
+      .map((l) => l.lessonNumber);
+
+    const practicedLessonNumbers = Array.from(
+      new Set([...practicedFromRelation, ...practicedFromLessons]),
+    ).sort((a, b) => a - b);
+
     return {
       jlptLevel: overallStat.jlptLevel,
+      practicedLessonNumbers,
       lessonsPracticed: (overallStat.lessonsPracticed ?? []).map((l: any) => ({
         id: l.id,
         title: l.title,
@@ -1022,16 +1133,17 @@ export class RapidFireService {
   private mapLessonStatToDto(
     stat: any,
     hardWordCount?: number,
-    hardWords?: any[],
+    hardWordIds?: string[],
   ): RapidFireLessonStatDto {
     return {
       lessonId: stat.rapidFireLesson?.id ?? stat.rapidFireLessonId ?? stat.id,
       lessonNumber: stat.lessonNumber,
       lessonTitle: stat.rapidFireLesson?.title ?? stat.title,
+      isPremium: stat.rapidFireLesson?.isPremium ?? stat.isPremium,
       totalWords: stat.totalWords,
       masteryRate: stat.masteryRate,
       hardWordCount: hardWordCount ?? stat.hardWordCount ?? 0,
-      hardWords: (hardWords ?? []).map((w: any) => this.mapWordToDto(w, true)),
+      ...(hardWordIds ? { hardWordIds } : {}),
       totalAnswers: stat.totalAnswers,
       totalCorrect: stat.totalCorrect,
       lastPracticed: stat.lastPracticed
