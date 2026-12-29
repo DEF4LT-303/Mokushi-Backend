@@ -116,7 +116,7 @@ export class RapidFireController {
   @Get("words")
   @ApiOperation({
     summary:
-      "Search and query rapid-fire vocabulary words across lessons and levels",
+      "Search and query rapid-fire vocabulary words across lessons and levels (respects premium entitlements)",
   })
   @ApiOkResponse({
     description: "Paginated list of vocabulary words with lesson details",
@@ -125,7 +125,7 @@ export class RapidFireController {
     @CurrentUser() user: any,
     @Query() query: QueryRapidFireWordsDto,
   ): Promise<{ total: number; words: RapidFireWordDetailDto[] }> {
-    return this.rapidFireService.searchWords(query, user?.id);
+    return this.rapidFireService.searchWords(query, this.getUserId(user), user);
   }
 
   @UseGuards(JwtGuard)
@@ -141,9 +141,12 @@ export class RapidFireController {
   })
   async getHardWords(
     @CurrentUser() user: any,
-    @Query("jlptLevel") jlptLevel?: JlptLevel,
+    @Query("jlptLevel") jlptLevel?: string,
   ): Promise<{ total: number; hardWords: RapidFireWordDetailDto[] }> {
-    return this.rapidFireService.getUserHardWords(user.id, jlptLevel);
+    return this.rapidFireService.getUserHardWords(
+      this.getUserId(user)!,
+      this.rapidFireService.parseOptionalLevel(jlptLevel),
+    );
   }
 
   @UseGuards(OptionalJwtGuard)
@@ -157,11 +160,18 @@ export class RapidFireController {
     description: "Word detail including lesson info and user hard mark",
   })
   @ApiNotFoundResponse({ description: "Word not found" })
+  @ApiForbiddenResponse({
+    description: "Word belongs to a premium lesson and user lacks access",
+  })
   async getWordById(
     @CurrentUser() user: any,
     @Param("wordId") wordId: string,
   ): Promise<RapidFireWordDetailDto> {
-    return this.rapidFireService.getWordById(wordId, user?.id);
+    return this.rapidFireService.getWordById(
+      wordId,
+      this.getUserId(user),
+      user,
+    );
   }
 
   // ==========================================
@@ -185,7 +195,7 @@ export class RapidFireController {
     @CurrentUser() user: any,
     @Param("wordId") wordId: string,
   ): Promise<ToggleHardWordResponseDto> {
-    return this.rapidFireService.toggleHardWord(user.id, wordId);
+    return this.rapidFireService.toggleHardWord(this.getUserId(user)!, wordId);
   }
 
   @UseGuards(JwtGuard)
@@ -204,7 +214,7 @@ export class RapidFireController {
     @CurrentUser() user: any,
     @Param("wordId") wordId: string,
   ): Promise<ToggleHardWordResponseDto> {
-    return this.rapidFireService.markHardWord(user.id, wordId);
+    return this.rapidFireService.markHardWord(this.getUserId(user)!, wordId);
   }
 
   @UseGuards(JwtGuard)
@@ -223,7 +233,7 @@ export class RapidFireController {
     @CurrentUser() user: any,
     @Param("wordId") wordId: string,
   ): Promise<ToggleHardWordResponseDto> {
-    return this.rapidFireService.unmarkHardWord(user.id, wordId);
+    return this.rapidFireService.unmarkHardWord(this.getUserId(user)!, wordId);
   }
 
   // ==========================================
@@ -234,23 +244,26 @@ export class RapidFireController {
   @Get("stats")
   @ApiOperation({
     summary:
-      "Get overall rapid-fire stats and lesson stats for the current user",
+      "Get compact overall rapid-fire stats and lesson summaries for the current user",
   })
   @ApiBearerAuth()
   @ApiUnauthorizedResponse({ description: "Unauthorized" })
   @ApiQuery({ name: "jlptLevel", required: false, enum: JlptLevel })
   async getCombinedStats(
     @CurrentUser() user: any,
-    @Query("jlptLevel") jlptLevel?: JlptLevel,
+    @Query("jlptLevel") jlptLevel?: string,
   ) {
-    return this.rapidFireService.getCombinedStats(user.id, jlptLevel);
+    return this.rapidFireService.getCombinedStats(
+      this.getUserId(user)!,
+      this.rapidFireService.parseOptionalLevel(jlptLevel),
+    );
   }
 
   @UseGuards(JwtGuard)
   @Get("start/:lessonId")
   @ApiOperation({
     summary:
-      "Start a rapid-fire quiz session and return the lesson words and initial stats",
+      "Start a rapid-fire drill session and return the lesson words and compact stats",
   })
   @ApiBearerAuth()
   @ApiUnauthorizedResponse({ description: "Unauthorized" })
@@ -259,13 +272,17 @@ export class RapidFireController {
     @CurrentUser() user: any,
     @Param("lessonId") lessonId: string,
   ) {
-    return this.rapidFireService.getLessonDetail(user.id, lessonId, user);
+    return this.rapidFireService.getLessonDetail(
+      this.getUserId(user)!,
+      lessonId,
+      user,
+    );
   }
 
   @UseGuards(JwtGuard)
   @Post("submit/:lessonId")
   @ApiOperation({
-    summary: "Submit rapid-fire answers for a lesson and update stats",
+    summary: "Submit rapid-fire answers for a lesson and return updated compact stats",
   })
   @ApiBearerAuth()
   @ApiUnauthorizedResponse({ description: "Unauthorized" })
@@ -275,6 +292,39 @@ export class RapidFireController {
     @Param("lessonId") lessonId: string,
     @Body() body: SubmitRapidFireAnswersDto,
   ) {
-    return this.rapidFireService.submitAnswers(user.id, lessonId, body, user);
+    return this.rapidFireService.submitAnswers(
+      this.getUserId(user)!,
+      lessonId,
+      body,
+      user,
+    );
+  }
+
+  @UseGuards(JwtGuard)
+  @Delete("lessons/:lessonId/progress")
+  @ApiOperation({
+    summary:
+      "Clear/reset a user's rapid-fire progress and hard words for a specific lesson",
+  })
+  @ApiParam({ name: "lessonId", description: "Rapid fire lesson ID" })
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: "Unauthorized" })
+  @ApiNotFoundResponse({ description: "Lesson not found" })
+  @ApiOkResponse({
+    type: SubmitRapidFireAnswersResponseDto,
+    description: "Cleared lesson stats and recalculated overall stats",
+  })
+  async clearLessonProgress(
+    @CurrentUser() user: any,
+    @Param("lessonId") lessonId: string,
+  ): Promise<SubmitRapidFireAnswersResponseDto> {
+    return this.rapidFireService.clearLessonProgress(
+      this.getUserId(user)!,
+      lessonId,
+    );
+  }
+
+  private getUserId(user: any): string | undefined {
+    return user?.id || user?.userId || user?.sub;
   }
 }

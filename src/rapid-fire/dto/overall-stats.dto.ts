@@ -1,4 +1,4 @@
-import { ApiProperty } from "@nestjs/swagger";
+import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { JlptLevel } from "@prisma/client";
 import { RapidFireLessonDto } from "./rapid-fire-lesson.dto";
 
@@ -10,10 +10,17 @@ export class OverallStatsDto {
   jlptLevel!: JlptLevel;
 
   @ApiProperty({
-    type: [RapidFireLessonDto],
-    description: "Lessons the user has practiced (full lesson objects)",
+    type: [Number],
+    description: "Lesson numbers the user has practiced",
+    example: [1, 2, 5],
   })
-  lessonsPracticed!: RapidFireLessonDto[];
+  practicedLessonNumbers!: number[];
+
+  @ApiPropertyOptional({
+    type: [RapidFireLessonDto],
+    description: "Practiced lesson summaries (kept for backward compatibility)",
+  })
+  lessonsPracticed?: RapidFireLessonDto[];
 
   @ApiProperty({
     description: "Overall mastery rate as a percentage",

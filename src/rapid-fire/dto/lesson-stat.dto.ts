@@ -36,7 +36,13 @@ export class RapidFireLessonStatDto {
   hardWordCount!: number;
 
   @ApiPropertyOptional({
-    description: "List of words the user marked as hard for this lesson",
+    description: "IDs of words currently marked as hard for this lesson",
+    type: [String],
+  })
+  hardWordIds?: string[];
+
+  @ApiPropertyOptional({
+    description: "Optional list of hard words (omitted in compact summary endpoints)",
     type: [RapidFireWordDto],
   })
   hardWords?: RapidFireWordDto[];
