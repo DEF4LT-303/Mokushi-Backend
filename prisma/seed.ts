@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { seedAnalyticsDemo } from './seeders/analytics-demo.seeder';
 import { seedSampleAttempts } from './seeders/attempt.seeder';
 import {
   seedLessonsAndGrammarRules,
@@ -74,6 +75,11 @@ async function main() {
   // 9. Payment Plans
   if (shouldRun('plans') || shouldRun('payment-plans')) {
     await seedPaymentPlans(prisma);
+  }
+
+  // 10. Analytics & Leaderboard Demo Data (standalone)
+  if (requested.includes('analytics-demo')) {
+    await seedAnalyticsDemo(prisma);
   }
 
   console.log('✅ Database seeding completed successfully!');

@@ -1,10 +1,12 @@
 import { BadRequestException } from "@nestjs/common";
 import { Test, TestingModule } from "@nestjs/testing";
-import { JlptLevel } from "@prisma/client";
+import { CategoryType, JlptLevel } from "@prisma/client";
 import { DatabaseService } from "src/database/database.service";
 import {
+  buildPacingAnalytics,
   calculateDynamicLevel,
   calculateStreaks,
+  classifyPaceStatus,
   ProgressService,
 } from "./progress.service";
 
@@ -20,8 +22,12 @@ describe("ProgressService", () => {
       userAttempt: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      userAnswer: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       rapidFireLesson: {
         count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       rapidFireOverallStat: {
         findUnique: jest.fn().mockResolvedValue(null),
@@ -307,6 +313,99 @@ describe("ProgressService", () => {
           }),
         }),
       );
+    });
+  });
+
+  describe("classifyPaceStatus", () => {
+    it("should classify pacing thresholds accurately", () => {
+      expect(classifyPaceStatus(null)).toBe("NO_DATA");
+      expect(classifyPaceStatus(20)).toBe("RUSHING");
+      expect(classifyPaceStatus(55)).toBe("BALANCED");
+      expect(classifyPaceStatus(92)).toBe("THOROUGH");
+    });
+  });
+
+  describe("buildPacingAnalytics (dynamic quiz configs)", () => {
+    it("should normalize pacing across quizzes with different question counts and time limits", () => {
+      const start1 = new Date("2026-04-01T10:00:00.000Z");
+      const end1 = new Date("2026-04-01T10:02:30.000Z"); // 150s for 10 questions (15s/q), limit 300s (50%)
+
+      const start2 = new Date("2026-04-02T10:00:00.000Z");
+      const end2 = new Date("2026-04-02T10:06:00.000Z"); // 360s for 20 questions (18s/q), limit 400s (90%)
+
+      const start3 = new Date("2026-04-03T10:00:00.000Z");
+      const end3 = new Date("2026-04-03T10:01:00.000Z"); // 60s for 5 questions (12s/q), untimed (null)
+
+      const result = buildPacingAnalytics([
+        {
+          attemptId: "a1",
+          date: end1.toISOString(),
+          quizTitle: "Grammar 10Q",
+          categoryType: CategoryType.GRAMMAR,
+          numQuestions: 10,
+          startedAt: start1,
+          submittedAt: end1,
+          durationSec: 300,
+          normalizedScore: 80,
+        },
+        {
+          attemptId: "a2",
+          date: end2.toISOString(),
+          quizTitle: "Vocab 20Q",
+          categoryType: CategoryType.VOCABULARY,
+          numQuestions: 20,
+          startedAt: start2,
+          submittedAt: end2,
+          durationSec: 400,
+          normalizedScore: 90,
+        },
+        {
+          attemptId: "a3",
+          date: end3.toISOString(),
+          quizTitle: "Untimed 5Q",
+          categoryType: CategoryType.GRAMMAR,
+          numQuestions: 5,
+          startedAt: start3,
+          submittedAt: end3,
+          durationSec: null,
+          normalizedScore: 70,
+        },
+      ]);
+
+      expect(result.summary.measuredAttempts).toBe(3);
+      // avgSecPerQuestion = (15 + 18 + 12) / 3 = 15
+      expect(result.summary.avgSecPerQuestion).toBe(15);
+      // avgAllottedSecPerQuestion = (30 + 20) / 2 = 25
+      expect(result.summary.avgAllottedSecPerQuestion).toBe(25);
+      // avgTimeUtilizationPercent = (50 + 90) / 2 = 70
+      expect(result.summary.avgTimeUtilizationPercent).toBe(70);
+      expect(result.summary.fastestSecPerQuestion).toBe(12);
+      expect(result.summary.slowestSecPerQuestion).toBe(18);
+      expect(result.summary.paceStatus).toBe("BALANCED");
+
+      // Utilization histogram: 50% -> bucket 50-75% (index 2), 90% -> bucket 75-100% (index 3)
+      expect(result.utilizationHistogram[2].count).toBe(1);
+      expect(result.utilizationHistogram[2].avgScore).toBe(80);
+      expect(result.utilizationHistogram[3].count).toBe(1);
+      expect(result.utilizationHistogram[3].avgScore).toBe(90);
+
+      // Sec/Q histogram: all 3 attempts (15s, 18s, 12s) fall in 10-20s (index 1)
+      expect(result.secPerQuestionHistogram[1].count).toBe(3);
+      expect(result.secPerQuestionHistogram[1].avgScore).toBe(80);
+
+      // Untimed attempt has null durationSec and timeUtilizationPercent but valid secPerQuestion
+      expect(result.recentPacing[2].durationSec).toBeNull();
+      expect(result.recentPacing[2].timeUtilizationPercent).toBeNull();
+      expect(result.recentPacing[2].secPerQuestion).toBe(12);
+    });
+  });
+
+  describe("parseLimit", () => {
+    it("should parse valid limits and reject out-of-range values", () => {
+      expect(service.parseLimit(undefined)).toBe(20);
+      expect(service.parseLimit("15")).toBe(15);
+      expect(() => service.parseLimit("2")).toThrow(BadRequestException);
+      expect(() => service.parseLimit("100")).toThrow(BadRequestException);
     });
   });
 });

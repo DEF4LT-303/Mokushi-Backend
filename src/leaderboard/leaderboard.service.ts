@@ -238,6 +238,151 @@ export class LeaderboardService {
   }
 
   // ============================
+  // USER LEADERBOARD ANALYTICS
+  // ============================
+  private buildCategoryAnalytics(
+    category: "GLOBAL" | "GRAMMAR" | "VOCABULARY" | "LISTENING",
+    core: CoreLeaderboardData,
+    userId: string,
+  ) {
+    const round = (n: number, p = 1) => Number(n.toFixed(p));
+    const entries = Object.values(core.userRanks);
+    const totalUsers = core.totalUsers;
+    const userInfo = core.userRanks[userId] ?? null;
+
+    const platformAvgScore =
+      entries.length > 0
+        ? round(
+            entries.reduce((sum, e) => sum + e.avgScore, 0) / entries.length,
+          )
+        : 0;
+
+    const top10AvgScore =
+      core.top10.length > 0
+        ? round(
+            core.top10.reduce((sum, e) => sum + e.avgScore, 0) /
+              core.top10.length,
+          )
+        : 0;
+
+    let pointsToNextRank: number | null = null;
+    let pointsToTop10: number | null = null;
+
+    if (userInfo) {
+      if (userInfo.rank === 1) {
+        pointsToNextRank = 0;
+      } else {
+        const nextAhead = entries.find((e) => e.rank === userInfo.rank - 1);
+        if (nextAhead) {
+          pointsToNextRank = round(
+            Math.max(0, nextAhead.avgScore - userInfo.avgScore),
+            2,
+          );
+        }
+      }
+
+      if (userInfo.rank <= 10) {
+        pointsToTop10 = 0;
+      } else if (core.top10.length >= 10) {
+        const tenthScore = core.top10[9].avgScore;
+        pointsToTop10 = round(Math.max(0, tenthScore - userInfo.avgScore), 2);
+      }
+    }
+
+    return {
+      category,
+      userRank: userInfo?.rank ?? null,
+      totalUsers,
+      percentile:
+        userInfo && totalUsers > 0
+          ? round((userInfo.rank / totalUsers) * 100, 1)
+          : null,
+      userAvgScore: userInfo ? round(userInfo.avgScore, 1) : null,
+      userAttempts: userInfo?.attempts ?? 0,
+      platformAvgScore,
+      top10AvgScore,
+      pointsToNextRank,
+      pointsToTop10,
+    };
+  }
+
+  async getUserLeaderboardAnalytics(userId: string, jlptLevel?: string) {
+    const normalizedLevel = jlptLevel ? jlptLevel.toUpperCase() : undefined;
+    const baseWhere = this.buildWhereCondition(normalizedLevel);
+    const levelKey = normalizedLevel || "all";
+
+    const [globalCore, grammarCore, vocabCore, listeningCore] =
+      await Promise.all([
+        this.getOrBuildCoreLeaderboard(
+          `leaderboard:global:${levelKey}`,
+          baseWhere,
+        ),
+        this.getOrBuildCoreLeaderboard(
+          `leaderboard:category:GRAMMAR:${levelKey}`,
+          {
+            ...baseWhere,
+            quiz: { ...baseWhere.quiz, module: { categoryType: "GRAMMAR" } },
+          },
+        ),
+        this.getOrBuildCoreLeaderboard(
+          `leaderboard:category:VOCABULARY:${levelKey}`,
+          {
+            ...baseWhere,
+            quiz: {
+              ...baseWhere.quiz,
+              module: { categoryType: "VOCABULARY" },
+            },
+          },
+        ),
+        this.getOrBuildCoreLeaderboard(
+          `leaderboard:category:LISTENING:${levelKey}`,
+          {
+            ...baseWhere,
+            quiz: { ...baseWhere.quiz, module: { categoryType: "LISTENING" } },
+          },
+        ),
+      ]);
+
+    const categories = [
+      this.buildCategoryAnalytics("GLOBAL", globalCore, userId),
+      this.buildCategoryAnalytics("GRAMMAR", grammarCore, userId),
+      this.buildCategoryAnalytics("VOCABULARY", vocabCore, userId),
+      this.buildCategoryAnalytics("LISTENING", listeningCore, userId),
+    ];
+
+    const buckets = [
+      { range: "0-20", minScore: 0, maxScore: 20, userCount: 0, isUserBucket: false },
+      { range: "20-40", minScore: 20, maxScore: 40, userCount: 0, isUserBucket: false },
+      { range: "40-60", minScore: 40, maxScore: 60, userCount: 0, isUserBucket: false },
+      { range: "60-80", minScore: 60, maxScore: 80, userCount: 0, isUserBucket: false },
+      { range: "80-100", minScore: 80, maxScore: 100, userCount: 0, isUserBucket: false },
+    ];
+
+    const getBucketIndex = (score: number) => {
+      if (score < 20) return 0;
+      if (score < 40) return 1;
+      if (score < 60) return 2;
+      if (score < 80) return 3;
+      return 4;
+    };
+
+    for (const entry of Object.values(globalCore.userRanks)) {
+      buckets[getBucketIndex(entry.avgScore)].userCount++;
+    }
+
+    const userGlobal = globalCore.userRanks[userId];
+    if (userGlobal) {
+      buckets[getBucketIndex(userGlobal.avgScore)].isUserBucket = true;
+    }
+
+    return {
+      jlptLevel: normalizedLevel ?? "ALL",
+      categories,
+      scoreDistribution: buckets,
+    };
+  }
+
+  // ============================
   // CACHE INVALIDATION & BROADCAST
   // ============================
 
