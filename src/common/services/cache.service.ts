@@ -1,10 +1,10 @@
 import {
   Injectable,
-  Logger,
   OnModuleDestroy,
   OnModuleInit,
 } from "@nestjs/common";
 import Redis from "ioredis";
+import { AppLoggerService } from "../logger/app-logger.service";
 
 interface CacheEntry {
   value: any;
@@ -13,7 +13,7 @@ interface CacheEntry {
 
 @Injectable()
 export class CacheService implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger("CacheService");
+  private readonly logger = new AppLoggerService("CacheService");
   private redisClient: Redis | null = null;
   private isRedisReady = false;
   private readonly memoryCache: Map<string, CacheEntry> = new Map();
@@ -27,7 +27,7 @@ export class CacheService implements OnModuleInit, OnModuleDestroy {
   async onModuleInit() {
     const redisUrl = process.env.REDIS_URL;
     if (!redisUrl) {
-      this.logger.log(
+      this.logger.system(
         "REDIS_URL not configured. Operating in in-memory cache fallback mode.",
       );
       return;
@@ -50,7 +50,7 @@ export class CacheService implements OnModuleInit, OnModuleDestroy {
       });
 
       this.redisClient.on("connect", () => {
-        this.logger.log("Connected to Redis server successfully.");
+        this.logger.system("Connected to Redis server successfully.");
         this.isRedisReady = true;
       });
 

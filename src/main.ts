@@ -5,9 +5,14 @@ import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import * as cookieParser from "cookie-parser";
 import { AppModule } from "./app.module";
 import { LoggingInterceptor } from "./common/interceptors/logging.interceptor";
+import { AllExceptionsFilter } from "./common/filters/all-exceptions.filter";
+import { AppLoggerService } from "./common/logger/app-logger.service";
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const logger = new AppLoggerService("Bootstrap");
+  const app = await NestFactory.create(AppModule, {
+    logger,
+  });
 
   app.use(cookieParser());
 
@@ -68,6 +73,7 @@ async function bootstrap() {
   app.setGlobalPrefix("api");
 
   app.useGlobalInterceptors(new LoggingInterceptor());
+  app.useGlobalFilters(new AllExceptionsFilter());
 
   app.useGlobalPipes(
     new ValidationPipe({
@@ -93,10 +99,10 @@ async function bootstrap() {
     },
   });
 
-  await app.listen(process.env.PORT ?? 8000);
+  const port = process.env.PORT ?? 8000;
+  await app.listen(port);
 
-  console.log(`🚀 Server is running...`);
-
-  console.log(`Environment: ${process.env.NODE_ENV ?? "development"}`);
+  logger.system(`🚀 Server listening on port ${port}`);
+  logger.system(`Environment: ${process.env.NODE_ENV ?? "development"}`);
 }
 bootstrap();
