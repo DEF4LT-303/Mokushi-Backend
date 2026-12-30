@@ -162,7 +162,7 @@ export class ModuleController {
   @Get(":id/quiz")
   @ApiOperation({
     summary:
-      "Start a quiz for a module with selected configuration (creates a UserAttempt automatically)",
+      "Start a quiz for a module with selected configuration (creates a UserAttempt, or resumes an unexpired one)",
   })
   @ApiOkResponse({
     description: "Quiz started with questions and timing info",
@@ -181,28 +181,43 @@ export class ModuleController {
     @CurrentUser() user: any,
     @Query("quizConfigId") quizConfigId: string,
   ) {
+    const resumable = await this.userAttemptsService.findResumableAttempt(
+      user.id,
+      id,
+      quizConfigId,
+    );
+
     const quiz = await this.moduleService.getQuizByModule(
       id,
       quizConfigId,
       user,
+      resumable?.quizId,
     );
+
     // Automatically create a UserAttempt for this quiz for the current user
-    const attempt = await this.userAttemptsService.createAttempt({
-      userId: user.id,
-      quizId: quiz.quiz.id,
-    });
+    const attempt =
+      resumable ??
+      (await this.userAttemptsService.createAttempt({
+        userId: user.id,
+        quizId: quiz.quiz.id,
+      }));
 
     // Calculate deadline for frontend
     const startedAt = attempt.startedAt;
-    const deadline = new Date(
-      startedAt.getTime() + quiz.quiz.durationSec * 1000,
+    const deadline = this.userAttemptsService.getDeadline(
+      startedAt,
+      quiz.quiz.durationSec,
     );
 
     return {
       userAttemptId: attempt.id,
       startedAt: startedAt.toISOString(),
       deadline: deadline.toISOString(),
-      durationSec: quiz.quiz.durationSec,
+      resumed: !!resumable,
+      // Seconds left to answer: clients count down from this
+      durationSec: resumable
+        ? Math.max(1, Math.ceil((deadline.getTime() - Date.now()) / 1000))
+        : quiz.quiz.durationSec,
       ...quiz,
     };
   }
@@ -228,6 +243,7 @@ export class ModuleController {
   ) {
     const submission = await this.userAttemptsService.submitQuizAnswers(
       body.userAttemptId,
+      user.id,
       body.answers,
     );
     return { success: true, submission };

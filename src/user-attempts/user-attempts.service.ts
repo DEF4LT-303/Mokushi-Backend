@@ -4,17 +4,25 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
+import { Cron } from "@nestjs/schedule";
 import { CategoryType, JlptLevel, UserAttemptStatus } from "@prisma/client";
+import { AppLoggerService } from "src/common/logger/app-logger.service";
 import { DatabaseService } from "src/database/database.service";
 import { LeaderboardService } from "src/leaderboard/leaderboard.service";
-import { CreateUserAnswerDto } from "./dto/create-user-answer.dto";
 import { CreateUserAttemptDto } from "./dto/create-user-attempt.dto";
-import { UpdateUserAttemptDto } from "./dto/update-user-attempt.dto";
+
+// How long past its deadline an unsubmitted attempt is left ONGOING
+const ABANDONED_BUFFER_MS = 60 * 60 * 1000;
+// Time limit assumed for cleanup when an attempt's quiz config was deleted
+const UNTIMED_ATTEMPT_LIFETIME_SEC = 24 * 60 * 60;
+const ABANDONED_BATCH_SIZE = 500;
 
 @Injectable()
 export class UserAttemptsService {
+  private readonly logger = new AppLoggerService(UserAttemptsService.name);
+
   private readonly submissionGracePeriodMs = (() => {
-    const envValue = process.env.QUIZ_GRACE_PERDIOD;
+    const envValue = process.env.QUIZ_GRACE_PERIOD;
     if (!envValue) return 10_000;
     const parsed = parseInt(envValue.replace(/_/g, ""), 10);
     return Number.isNaN(parsed) ? 10_000 : parsed;
@@ -70,82 +78,187 @@ export class UserAttemptsService {
       throw new BadRequestException(`Quiz attempt is already cancelled`);
     }
 
-    await this.databaseService.userAttempt.update({
-      where: { id: userAttemptId },
+    // Conditional on ONGOING so a cancel cannot overwrite a concurrent submit
+    const { count } = await this.databaseService.userAttempt.updateMany({
+      where: { id: userAttemptId, status: "ONGOING" },
       data: { status: "CANCELLED", submittedAt: new Date() },
     });
+
+    if (count === 0) {
+      throw new BadRequestException(`Quiz attempt is no longer ongoing`);
+    }
 
     return { success: true, message: "Quiz attempt cancelled successfully" };
   }
 
-  async updateAttempt(id: string, dto: UpdateUserAttemptDto) {
-    const updatedAttempt = await this.databaseService.userAttempt.update({
-      where: { id },
-      data: dto,
-      include: {
-        quiz: true,
-      },
+  /**
+   * Latest ONGOING attempt of this user for the module and config whose time
+   * has not run out, so that starting the quiz again does not reset the timer.
+   */
+  async findResumableAttempt(
+    userId: string,
+    moduleId: string,
+    quizConfigId: string,
+  ) {
+    // Prisma drops undefined filters, which would match other users' attempts
+    if (!userId || !moduleId || !quizConfigId) return null;
+
+    const attempt = await this.databaseService.userAttempt.findFirst({
+      where: { userId, status: "ONGOING", quiz: { moduleId, quizConfigId } },
+      orderBy: { startedAt: "desc" },
+      include: { quiz: { include: { quizConfig: true } } },
     });
 
-    // Invalidate leaderboard cache if score or status changed
-    if (dto.score !== undefined || dto.status !== undefined) {
-      await this.invalidateLeaderboardCache(
-        updatedAttempt.userId,
-        updatedAttempt.quiz.moduleId,
+    const durationSec = attempt?.quiz.quizConfig?.durationSec;
+    if (!attempt || !durationSec) return null;
+
+    const deadline = this.getDeadline(attempt.startedAt, durationSec);
+    return deadline.getTime() > Date.now() ? attempt : null;
+  }
+
+  /**
+   * Closes attempts that were never submitted. They are CANCELLED rather than
+   * COMPLETED so they do not count as zeros in averages and leaderboards.
+   */
+  @Cron("0 */15 * * * *")
+  async cancelAbandonedAttempts() {
+    const cutoff = Date.now() - ABANDONED_BUFFER_MS;
+
+    const candidates = await this.databaseService.userAttempt.findMany({
+      where: { status: "ONGOING", startedAt: { lt: new Date(cutoff) } },
+      select: {
+        id: true,
+        startedAt: true,
+        quiz: { select: { quizConfig: { select: { durationSec: true } } } },
+      },
+      orderBy: { startedAt: "asc" },
+      take: ABANDONED_BATCH_SIZE,
+    });
+
+    let cancelled = 0;
+    for (const attempt of candidates) {
+      const durationSec = attempt.quiz.quizConfig?.durationSec;
+      const deadline = this.getDeadline(
+        attempt.startedAt,
+        durationSec ?? UNTIMED_ATTEMPT_LIFETIME_SEC,
       );
+      if (deadline.getTime() > cutoff) continue;
+
+      const { count } = await this.databaseService.userAttempt.updateMany({
+        where: { id: attempt.id, status: "ONGOING" },
+        data: {
+          status: "CANCELLED",
+          // Not "now", so history does not show days of time taken
+          submittedAt: durationSec ? deadline : attempt.startedAt,
+        },
+      });
+      cancelled += count;
     }
 
-    return updatedAttempt;
-  }
+    if (cancelled > 0) {
+      this.logger.log(`Cancelled ${cancelled} abandoned quiz attempt(s)`);
+    }
 
-  createUserAnswers(attemptId: string, answers: CreateUserAnswerDto[]) {
-    return this.databaseService.userAnswer.createMany({
-      data: answers.map((ans) => ({
-        userAttemptId: attemptId,
-        quizQuestionId: ans.quizQuestionId,
-        answer: ans.answer,
-        correct: ans.correct,
-      })),
-    });
-  }
-
-  async calculateScore(userAttemptId: string) {
-    const answers = await this.databaseService.userAnswer.findMany({
-      where: { userAttemptId },
-    });
-    const score = answers.filter((ans) => ans.correct).length;
-    const updatedAttempt = await this.databaseService.userAttempt.update({
-      where: { id: userAttemptId },
-      data: { score, status: "COMPLETED" },
-      include: {
-        quiz: true,
-      },
-    });
-
-    // Invalidate leaderboard cache since score/completed are updated
-    await this.invalidateLeaderboardCache(
-      updatedAttempt.userId,
-      updatedAttempt.quiz.moduleId,
-      updatedAttempt.quiz.jlptLevel,
-    );
-
-    return score;
+    return cancelled;
   }
 
   async submitQuizAnswers(
     userAttemptId: string,
+    userId: string,
     answers: { quizQuestionId: string; answer: string }[],
   ) {
-    // Fetch the attempt with quiz and config to check timing
+    const attempt = await this.findAttemptWithConfig(userAttemptId);
+
+    if (attempt.userId !== userId) {
+      throw new ForbiddenException(
+        `You do not have permission to submit this attempt`,
+      );
+    }
+
+    if (attempt.status !== "ONGOING") {
+      return this.getClosedAttemptSubmission(attempt);
+    }
+
+    const quizQuestions = await this.findQuizQuestions(attempt.quizId);
+    const submittedAt = new Date();
+    const expired = this.isPastGracePeriod(attempt, submittedAt);
+
+    const results = this.buildResults(
+      quizQuestions,
+      new Map(answers.map((a) => [a.quizQuestionId, a.answer])),
+    );
+
+    // Late answers are kept for review but earn nothing
+    const score = expired ? 0 : results.filter((r) => r.isCorrect).length;
+    const totalQuestions = results.length;
+    const normalizedScore =
+      totalQuestions > 0
+        ? parseFloat(((score / totalQuestions) * 100).toFixed(2))
+        : 0;
+
+    const claimed = await this.databaseService.$transaction(async (tx) => {
+      // Only one request can move the attempt out of ONGOING
+      const { count } = await tx.userAttempt.updateMany({
+        where: { id: userAttemptId, status: "ONGOING" },
+        data: { score, normalizedScore, status: "COMPLETED", submittedAt },
+      });
+      if (count === 0) return false;
+
+      await tx.userAnswer.deleteMany({ where: { userAttemptId } });
+      await tx.userAnswer.createMany({
+        data: results.map((r) => ({
+          userAttemptId,
+          quizQuestionId: r.quizQuestionId,
+          answer: r.userAnswer,
+          correct: r.isCorrect,
+        })),
+      });
+      return true;
+    });
+
+    if (!claimed) {
+      return this.getClosedAttemptSubmission(
+        await this.findAttemptWithConfig(userAttemptId),
+      );
+    }
+
+    await this.invalidateLeaderboardCache(
+      attempt.userId,
+      attempt.quiz.moduleId,
+      attempt.quiz.jlptLevel,
+    );
+
+    return {
+      expired,
+      score,
+      totalQuestions,
+      timeTaken: this.getTimeTakenSeconds(attempt.startedAt, submittedAt),
+      results,
+    };
+  }
+
+  getDeadline(startedAt: Date, durationSec: number): Date {
+    return new Date(startedAt.getTime() + durationSec * 1000);
+  }
+
+  private isPastGracePeriod(
+    attempt: {
+      startedAt: Date;
+      quiz: { quizConfig: { durationSec: number } | null };
+    },
+    at: Date,
+  ): boolean {
+    const durationSec = attempt.quiz.quizConfig?.durationSec;
+    if (!durationSec) return false;
+
+    const deadline = this.getDeadline(attempt.startedAt, durationSec);
+    return at.getTime() > deadline.getTime() + this.submissionGracePeriodMs;
+  }
+
+  private async findAttemptWithConfig(userAttemptId: string) {
     const attempt = await this.databaseService.userAttempt.findUnique({
       where: { id: userAttemptId },
-      include: {
-        quiz: {
-          include: {
-            quizConfig: true,
-          },
-        },
-      },
+      include: { quiz: { include: { quizConfig: true } } },
     });
 
     if (!attempt) {
@@ -154,125 +267,25 @@ export class UserAttemptsService {
       );
     }
 
-    if (attempt.status === "COMPLETED") {
-      const existingAnswers = await this.databaseService.userAnswer.findMany({
-        where: { userAttemptId },
-      });
-      const completedScore = existingAnswers.filter((a) => a.correct).length;
-      const totalQuestions = await this.databaseService.quizQuestion.count({
-        where: { quizId: attempt.quizId },
-      });
+    return attempt;
+  }
 
-      return {
-        alreadySubmitted: true,
-        score: completedScore,
-        totalQuestions,
-        timeTaken: this.getTimeTakenSeconds(
-          attempt.startedAt,
-          attempt.submittedAt,
-        ),
-        results: [],
-      };
-    }
-
-    if (attempt.status === "CANCELLED") {
-      throw new BadRequestException(
-        "Cannot submit answers for a cancelled quiz attempt",
-      );
-    }
-
-    // Check if time limit has expired
-    if (attempt.quiz.quizConfig) {
-      const deadline = new Date(
-        attempt.startedAt.getTime() +
-          attempt.quiz.quizConfig.durationSec * 1000 +
-          this.submissionGracePeriodMs,
-      );
-      const now = new Date();
-
-      if (now > deadline) {
-        // Time expired - mark as completed with current score (if any) and throw error
-        const existingAnswers = await this.databaseService.userAnswer.findMany({
-          where: { userAttemptId },
-        });
-        const expiredScore = existingAnswers.filter((a) => a.correct).length;
-        const updatedAttempt = await this.databaseService.userAttempt.update({
-          where: { id: userAttemptId },
-          data: { status: "COMPLETED", score: expiredScore, submittedAt: now },
-          include: {
-            quiz: true,
-          },
-        });
-
-        // Invalidate leaderboard cache and broadcast updates
-        await this.invalidateLeaderboardCache(
-          updatedAttempt.userId,
-          updatedAttempt.quiz.moduleId,
-          updatedAttempt.quiz.jlptLevel,
-        );
-
-        throw new NotFoundException(
-          "Quiz time limit has expired. Your attempt has been automatically submitted.",
-        );
-      }
-    }
-
-    // Fetch ALL quiz questions for this quiz
-    const quizId = attempt.quizId;
-    const allQuizQuestions = await this.databaseService.quizQuestion.findMany({
+  private findQuizQuestions(quizId: string) {
+    return this.databaseService.quizQuestion.findMany({
       where: { quizId },
       include: { question: true },
+      orderBy: { order: "asc" },
     });
+  }
 
-    // Create a map for quick lookup of submitted answers
-    const answersMap = new Map(
-      answers.map((a) => [a.quizQuestionId, a.answer]),
-    );
-
-    // Validate all questions and create answer records
-    const userAnswersToSave = allQuizQuestions.map((qq) => {
-      const userAnswer = answersMap.get(qq.id);
-      const isCorrect = userAnswer === qq.question.correctAnswer;
-      return {
-        userAttemptId,
-        quizQuestionId: qq.id,
-        answer: userAnswer || null,
-        correct: isCorrect,
-      };
-    });
-
-    const score = userAnswersToSave.filter((a) => a.correct).length;
-    const submittedAt = new Date();
-
-    // Get total questions from quizConfig or actual quiz questions
-    const totalQuestions = allQuizQuestions.length;
-    const normalizedScore =
-      totalQuestions > 0
-        ? parseFloat(((score / totalQuestions) * 100).toFixed(2))
-        : 0;
-
-    const updatedAttempt = await this.databaseService.$transaction(
-      async (tx) => {
-        await tx.userAnswer.deleteMany({ where: { userAttemptId } });
-        await tx.userAnswer.createMany({ data: userAnswersToSave });
-
-        return tx.userAttempt.update({
-          where: { id: userAttemptId },
-          data: { score, normalizedScore, status: "COMPLETED", submittedAt },
-          include: { quiz: true },
-        });
-      },
-    );
-
-    await this.invalidateLeaderboardCache(
-      updatedAttempt.userId,
-      updatedAttempt.quiz.moduleId,
-      updatedAttempt.quiz.jlptLevel,
-    );
-
-    // Build detailed results with full question data for all questions
-    const results = allQuizQuestions.map((qq) => {
-      const userAnswer = answersMap.get(qq.id);
+  private buildResults(
+    quizQuestions: Awaited<
+      ReturnType<UserAttemptsService["findQuizQuestions"]>
+    >,
+    answersMap: Map<string, string | null>,
+  ) {
+    return quizQuestions.map((qq) => {
+      const userAnswer = answersMap.get(qq.id) || null;
 
       return {
         quizQuestionId: qq.id,
@@ -284,17 +297,62 @@ export class UserAttemptsService {
           explanation: qq.question.explanation,
           questionType: qq.question.questionType,
         },
-        userAnswer: userAnswer || null,
+        userAnswer,
         correctAnswer: qq.question.correctAnswer,
         isCorrect: userAnswer === qq.question.correctAnswer,
       };
     });
+  }
+
+  /** Response for a submit that reaches an attempt which is already closed. */
+  private async getClosedAttemptSubmission(
+    attempt: Awaited<ReturnType<UserAttemptsService["findAttemptWithConfig"]>>,
+  ) {
+    const timeTaken = this.getTimeTakenSeconds(
+      attempt.startedAt,
+      attempt.submittedAt,
+    );
+
+    if (attempt.status === "CANCELLED") {
+      // After the deadline this is normally the cleanup job having got there
+      // first. Succeed with a zero score so the client can finish the quiz.
+      if (!this.isPastGracePeriod(attempt, new Date())) {
+        throw new BadRequestException(
+          "Cannot submit answers for a cancelled quiz attempt",
+        );
+      }
+
+      return {
+        expired: true,
+        score: 0,
+        totalQuestions: await this.databaseService.quizQuestion.count({
+          where: { quizId: attempt.quizId },
+        }),
+        timeTaken,
+        results: [],
+      };
+    }
+
+    const [quizQuestions, savedAnswers] = await Promise.all([
+      this.findQuizQuestions(attempt.quizId),
+      this.databaseService.userAnswer.findMany({
+        where: { userAttemptId: attempt.id },
+      }),
+    ]);
 
     return {
-      score,
-      totalQuestions: results.length,
-      timeTaken: this.getTimeTakenSeconds(attempt.startedAt, submittedAt),
-      results,
+      alreadySubmitted: true,
+      expired: this.isPastGracePeriod(
+        attempt,
+        attempt.submittedAt ?? attempt.startedAt,
+      ),
+      score: attempt.score,
+      totalQuestions: quizQuestions.length,
+      timeTaken,
+      results: this.buildResults(
+        quizQuestions,
+        new Map(savedAnswers.map((a) => [a.quizQuestionId, a.answer])),
+      ),
     };
   }
 
@@ -427,7 +485,7 @@ export class UserAttemptsService {
     };
   }
 
-  async getQuizHistoryDetail(userAttemptId: string) {
+  async getQuizHistoryDetail(userAttemptId: string, userId: string) {
     const attempt = await this.databaseService.userAttempt.findUnique({
       where: { id: userAttemptId },
       include: {
@@ -452,6 +510,12 @@ export class UserAttemptsService {
     if (!attempt) {
       throw new NotFoundException(
         `User attempt with id '${userAttemptId}' not found`,
+      );
+    }
+
+    if (attempt.userId !== userId) {
+      throw new ForbiddenException(
+        `You do not have permission to view this attempt`,
       );
     }
 
