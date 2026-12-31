@@ -3,11 +3,11 @@ import {
   ForbiddenException,
   Injectable,
   InternalServerErrorException,
-  Logger,
   NotFoundException,
   Optional,
 } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
+import { AppLoggerService } from "../common/logger/app-logger.service";
 import {
   PlanCategory,
   PlanType,
@@ -28,7 +28,7 @@ const SSLCommerzPayment = require("sslcommerz-lts");
 
 @Injectable()
 export class PaymentsService {
-  private readonly logger = new Logger(PaymentsService.name);
+  private readonly logger = new AppLoggerService(PaymentsService.name);
   private readonly sslcommerz: any;
   private readonly storeId: string;
   private readonly isLive: boolean;
@@ -1303,10 +1303,10 @@ export class PaymentsService {
 
   @Cron(CronExpression.EVERY_30_MINUTES)
   async handleReconciliationCron() {
-    this.logger.log("Running scheduled payment reconciliation job...");
+    this.logger.system("Running scheduled payment reconciliation job...");
     try {
       const summary = await this.reconcilePendingTransactions();
-      this.logger.log(
+      this.logger.system(
         `Reconciliation completed: Checked=${summary.checked}, Fulfilled=${summary.fulfilled}, Failed/Cancelled=${summary.failed}, Expired=${summary.expired}`,
       );
     } catch (err) {

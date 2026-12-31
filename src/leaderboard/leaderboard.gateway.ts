@@ -77,9 +77,11 @@ export class LeaderboardGateway
   async handleConnection(client: Socket) {
     try {
       const token = this.extractTokenFromRequest(client);
-      console.log("handshake auth:", client.handshake.auth);
+      this.logger.debug(
+        `Handshake auth: ${JSON.stringify(client.handshake.auth)}`,
+      );
       const userId = this.extractUserIdFromToken(token);
-      console.log("resolved userId:", userId);
+      this.logger.debug(`Resolved userId: ${userId}`);
 
       (client.data as any).userId = userId;
 

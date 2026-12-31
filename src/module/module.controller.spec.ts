@@ -7,8 +7,10 @@ import { UserAttemptsService } from "src/user-attempts/user-attempts.service";
 describe("ModuleController", () => {
   let controller: ModuleController;
   let userAttemptsService: any;
+  let moduleService: any;
 
   beforeEach(async () => {
+    moduleService = {};
     userAttemptsService = {
       cancelAttempt: jest.fn(),
     };
@@ -18,7 +20,7 @@ describe("ModuleController", () => {
       providers: [
         {
           provide: ModuleService,
-          useValue: {},
+          useValue: moduleService,
         },
         {
           provide: DatabaseService,
@@ -36,6 +38,39 @@ describe("ModuleController", () => {
 
   it("should be defined", () => {
     expect(controller).toBeDefined();
+  });
+
+  describe("getModuleQuiz", () => {
+    it("should resume an attempt and report only the seconds left", async () => {
+      userAttemptsService.findResumableAttempt = jest.fn().mockResolvedValue({
+        id: "att-1",
+        quizId: "quiz-1",
+        startedAt: new Date(Date.now() - 100_000),
+      });
+      userAttemptsService.createAttempt = jest.fn();
+      userAttemptsService.getDeadline = (start: Date, sec: number) =>
+        new Date(start.getTime() + sec * 1000);
+      moduleService.getQuizByModule = jest
+        .fn()
+        .mockResolvedValue({ quiz: { id: "quiz-1", durationSec: 600 } });
+
+      const result = await controller.getModuleQuiz(
+        "mod-1",
+        { id: "user-1" },
+        "cfg-1",
+      );
+
+      expect(moduleService.getQuizByModule).toHaveBeenCalledWith(
+        "mod-1",
+        "cfg-1",
+        { id: "user-1" },
+        "quiz-1",
+      );
+      expect(userAttemptsService.createAttempt).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ userAttemptId: "att-1", resumed: true });
+      expect(result.durationSec).toBeGreaterThan(490);
+      expect(result.durationSec).toBeLessThanOrEqual(500);
+    });
   });
 
   describe("cancelQuiz", () => {

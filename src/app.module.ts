@@ -3,6 +3,8 @@ import { APP_GUARD } from "@nestjs/core";
 import { JwtModule } from "@nestjs/jwt";
 import { ScheduleModule } from "@nestjs/schedule";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
+import { LoggerModule } from "./common/logger/logger.module";
+import { RequestIdMiddleware } from "./common/logger/request-id.middleware";
 import { AppCacheModule } from "./common/cache/cache.module";
 import { AuthModule } from "./auth/auth.module";
 import { AuthMiddleware } from "./auth/middleware/auth.middleware";
@@ -26,6 +28,7 @@ import { JpSentencesModule } from "./jp-sentences/jp-sentences.module";
 @Module({
   imports: [
     ScheduleModule.forRoot(),
+    LoggerModule,
     AppCacheModule,
     DatabaseModule,
     AuthModule,
@@ -65,6 +68,6 @@ import { JpSentencesModule } from "./jp-sentences/jp-sentences.module";
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
-    consumer.apply(AuthMiddleware).forRoutes("*"); // Apply to all routes
+    consumer.apply(RequestIdMiddleware, AuthMiddleware).forRoutes("*"); // Apply to all routes
   }
 }

@@ -227,7 +227,12 @@ export class ModuleService {
   }
   // * Quiz config management
 
-  async getQuizByModule(id: string, quizConfigId: string, user?: any) {
+  async getQuizByModule(
+    id: string,
+    quizConfigId: string,
+    user?: any,
+    existingQuizId?: string,
+  ) {
     const [module, quizConfig] = await Promise.all([
       this.databaseService.module.findUnique({ where: { id } }),
       this.databaseService.quizConfig.findUnique({
@@ -278,37 +283,49 @@ export class ModuleService {
       }
     }
 
-    const moduleQuestions = await this.databaseService.question.findMany({
-      where: { moduleId: id },
-      select: { id: true },
-    });
+    const include = {
+      questions: {
+        orderBy: { order: "asc" as const },
+        include: { question: true },
+      },
+      quizConfig: true,
+    };
 
-    const shuffled = moduleQuestions.sort(() => 0.5 - Math.random());
-    const selectedQuestions = shuffled.slice(0, quizConfig.numQuestions);
+    // A resumed attempt keeps the quiz it was started with
+    let quiz = existingQuizId
+      ? await this.databaseService.quiz.findUniqueOrThrow({
+          where: { id: existingQuizId },
+          include,
+        })
+      : null;
 
-    const quiz = await this.databaseService.quiz.create({
-      data: {
-        title: `${module.name} Quiz - ${quizConfig.name}`,
-        jlptLevel: module.jlptLevel,
-        moduleId: module.id,
-        quizConfigId: quizConfig.id,
-        questions: {
-          createMany: {
-            data: selectedQuestions.map((q, i) => ({
-              questionId: q.id,
-              order: i + 1,
-            })),
+    if (!quiz) {
+      const moduleQuestions = await this.databaseService.question.findMany({
+        where: { moduleId: id },
+        select: { id: true },
+      });
+
+      const shuffled = moduleQuestions.sort(() => 0.5 - Math.random());
+      const selectedQuestions = shuffled.slice(0, quizConfig.numQuestions);
+
+      quiz = await this.databaseService.quiz.create({
+        data: {
+          title: `${module.name} Quiz - ${quizConfig.name}`,
+          jlptLevel: module.jlptLevel,
+          moduleId: module.id,
+          quizConfigId: quizConfig.id,
+          questions: {
+            createMany: {
+              data: selectedQuestions.map((q, i) => ({
+                questionId: q.id,
+                order: i + 1,
+              })),
+            },
           },
         },
-      },
-      include: {
-        questions: {
-          orderBy: { order: "asc" },
-          include: { question: true },
-        },
-        quizConfig: true,
-      },
-    });
+        include,
+      });
+    }
 
     return {
       module: {
