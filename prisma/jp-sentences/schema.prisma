@@ -1,0 +1,30 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../../node_modules/@prisma/jp-sentences-client"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("JP_DATABASE_URL")
+}
+
+model prompts {
+  id         Int          @id @default(autoincrement())
+  english    String       @unique(map: "english") @db.VarChar(255)
+  created_at DateTime?    @default(now()) @db.Timestamp(0)
+  variations variations[]
+}
+
+model variations {
+  id         Int     @id @default(autoincrement())
+  prompt_id  Int
+  level      String  @db.VarChar(10)
+  style      String  @db.VarChar(50)
+  japanese   String  @db.VarChar(255)
+  romaji     String  @db.VarChar(255)
+  meaning    String  @db.Text
+  sort_order Int?    @default(0)
+  prompts    prompts @relation(fields: [prompt_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_prompt")
+
+  @@unique([prompt_id, japanese], map: "uniq_prompt_jp")
+}

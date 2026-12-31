@@ -5,14 +5,9 @@ import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import * as cookieParser from "cookie-parser";
 import { AppModule } from "./app.module";
 import { LoggingInterceptor } from "./common/interceptors/logging.interceptor";
-import { AllExceptionsFilter } from "./common/filters/all-exceptions.filter";
-import { AppLoggerService } from "./common/logger/app-logger.service";
 
 async function bootstrap() {
-  const logger = new AppLoggerService("Bootstrap");
-  const app = await NestFactory.create(AppModule, {
-    logger,
-  });
+  const app = await NestFactory.create(AppModule);
 
   app.use(cookieParser());
 
@@ -73,7 +68,6 @@ async function bootstrap() {
   app.setGlobalPrefix("api");
 
   app.useGlobalInterceptors(new LoggingInterceptor());
-  app.useGlobalFilters(new AllExceptionsFilter());
 
   app.useGlobalPipes(
     new ValidationPipe({
@@ -89,6 +83,15 @@ async function bootstrap() {
     .setDescription("Backend API documentation for Mokushi")
     .setVersion("1.0")
     .addBearerAuth()
+    .addApiKey(
+      {
+        type: "apiKey",
+        name: "x-api-key",
+        in: "header",
+        description: "API key for Japanese Sentences integration endpoints",
+      },
+      "jp-api-key",
+    )
     .build();
 
   const document = SwaggerModule.createDocument(app, config);
@@ -99,10 +102,10 @@ async function bootstrap() {
     },
   });
 
-  const port = process.env.PORT ?? 8000;
-  await app.listen(port);
+  await app.listen(process.env.PORT ?? 8000);
 
-  logger.system(`🚀 Server listening on port ${port}`);
-  logger.system(`Environment: ${process.env.NODE_ENV ?? "development"}`);
+  console.log(`🚀 Server is running...`);
+
+  console.log(`Environment: ${process.env.NODE_ENV ?? "development"}`);
 }
 bootstrap();
