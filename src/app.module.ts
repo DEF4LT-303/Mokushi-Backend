@@ -22,7 +22,7 @@ import { TeamModule } from "./team/team.module";
 import { ApiKeysModule } from "./api-keys/api-keys.module";
 import { McpModule } from "./mcp/mcp.module";
 import { VersionModule } from "./version/version.module";
-
+import { JpSentencesModule } from "./jp-sentences/jp-sentences.module";
 @Module({
   imports: [
     ScheduleModule.forRoot(),
@@ -32,6 +32,7 @@ import { VersionModule } from "./version/version.module";
     UsersModule,
     ModuleModule,
     LessonsModule,
+    JpSentencesModule,
     QuestionsModule,
     RapidFireModule,
     UserAttemptsModule,
