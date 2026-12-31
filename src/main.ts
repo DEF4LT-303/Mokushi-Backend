@@ -83,6 +83,15 @@ async function bootstrap() {
     .setDescription("Backend API documentation for Mokushi")
     .setVersion("1.0")
     .addBearerAuth()
+    .addApiKey(
+      {
+        type: "apiKey",
+        name: "x-api-key",
+        in: "header",
+        description: "API key for Japanese Sentences integration endpoints",
+      },
+      "jp-api-key",
+    )
     .build();
 
   const document = SwaggerModule.createDocument(app, config);
