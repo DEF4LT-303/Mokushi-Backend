@@ -34,8 +34,8 @@ export class SubmitRapidFireAnswersDto {
 
   @ApiPropertyOptional({
     description:
-      "When true, unmarks words submitted with isHard=false (used in explicit hard-word review). Defaults to false so normal/stopped rounds never erase existing hard words.",
-    default: false,
+    "When true (default), unmarks seen words submitted with isHard=false while leaving unseen words untouched. Pass false to only add new hard words.",
+    default: true,
   })
   @IsOptional()
   @IsBoolean()

@@ -30,7 +30,7 @@ export class RapidFireService {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly cache: CacheService,
-  ) {}
+  ) { }
 
   private cacheKey(userId: string, level: JlptLevel) {
     return `rapidfire:stats:${userId}:${level}`;
@@ -147,14 +147,14 @@ export class RapidFireService {
       }),
       lessonIds.length > 0
         ? this.databaseService.hardWord.findMany({
-            where: {
-              userId,
-              rapidFireWord: { rapidFireLessonId: { in: lessonIds } },
-            },
-            select: {
-              rapidFireWord: { select: { rapidFireLessonId: true } },
-            },
-          })
+          where: {
+            userId,
+            rapidFireWord: { rapidFireLessonId: { in: lessonIds } },
+          },
+          select: {
+            rapidFireWord: { select: { rapidFireLessonId: true } },
+          },
+        })
         : Promise.resolve([]),
     ]);
 
@@ -798,8 +798,10 @@ export class RapidFireService {
       .filter((a) => a.isHard)
       .map((a) => ({ userId, rapidFireWordId: a.wordId }));
 
-    // Only remove existing hard words if caller explicitly requests syncHardWords=true
-    const unmarkWordIds = dto.syncHardWords
+    // Sync hard words for seen words by default (unmarks seen words submitted with isHard=false,
+    // while leaving unseen words untouched if the user stops early)
+    const shouldSyncHardWords = dto.syncHardWords !== false;
+    const unmarkWordIds = shouldSyncHardWords
       ? dto.answers.filter((a) => !a.isHard).map((a) => a.wordId)
       : [];
 
@@ -808,8 +810,8 @@ export class RapidFireService {
     const updatedLessonMasteryRate =
       updatedLessonTotalAnswers > 0
         ? Math.round(
-            (updatedLessonTotalCorrect / updatedLessonTotalAnswers) * 100,
-          )
+          (updatedLessonTotalCorrect / updatedLessonTotalAnswers) * 100,
+        )
         : 0;
 
     const existingLessonIds = (overallStat.lessonsPracticed ?? []).map(
@@ -822,8 +824,8 @@ export class RapidFireService {
     const updatedOverallMasteryRate =
       updatedOverallTotalAnswers > 0
         ? Math.round(
-            (updatedOverallTotalCorrect / updatedOverallTotalAnswers) * 100,
-          )
+          (updatedOverallTotalCorrect / updatedOverallTotalAnswers) * 100,
+        )
         : 0;
 
     const [updatedLessonStat, updatedOverallStat] =
@@ -863,21 +865,21 @@ export class RapidFireService {
         }),
         ...(toCreate.length
           ? [
-              this.databaseService.hardWord.createMany({
-                data: toCreate,
-                skipDuplicates: true,
-              }),
-            ]
+            this.databaseService.hardWord.createMany({
+              data: toCreate,
+              skipDuplicates: true,
+            }),
+          ]
           : []),
         ...(unmarkWordIds.length
           ? [
-              this.databaseService.hardWord.deleteMany({
-                where: {
-                  userId,
-                  rapidFireWordId: { in: unmarkWordIds },
-                },
-              }),
-            ]
+            this.databaseService.hardWord.deleteMany({
+              where: {
+                userId,
+                rapidFireWordId: { in: unmarkWordIds },
+              },
+            }),
+          ]
           : []),
       ]);
 
@@ -937,13 +939,13 @@ export class RapidFireService {
     await this.databaseService.$transaction([
       ...(wordIds.length > 0
         ? [
-            this.databaseService.hardWord.deleteMany({
-              where: {
-                userId,
-                rapidFireWordId: { in: wordIds },
-              },
-            }),
-          ]
+          this.databaseService.hardWord.deleteMany({
+            where: {
+              userId,
+              rapidFireWordId: { in: wordIds },
+            },
+          }),
+        ]
         : []),
       this.databaseService.rapidFireLessonStat.upsert({
         where: {
@@ -1018,8 +1020,8 @@ export class RapidFireService {
         data: {
           ...(wasConnected
             ? {
-                lessonsPracticed: { disconnect: { id: rapidFireLesson.id } },
-              }
+              lessonsPracticed: { disconnect: { id: rapidFireLesson.id } },
+            }
             : {}),
           totalHardWords: exactTotalHardWords,
           totalLessons: totalLessonsInLevel || overallStat.totalLessons,
